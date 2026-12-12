@@ -1,10 +1,9 @@
+from collections.abc import Callable, Hashable
 from dataclasses import dataclass
-from typing import Callable, Hashable
 
 import matplotlib.pyplot as plt
 import networkx as nx
 import numpy as np
-
 
 # Аргументы внешнего поля: время и идентификатор узла.
 ExternalField = Callable[[float, Hashable], float]
@@ -13,6 +12,7 @@ ExternalField = Callable[[float, Hashable], float]
 @dataclass(frozen=True)
 class SwitchingRule:
     """Параметры и закон переключения."""
+
     spontaneous: float = 0.05
     social: float = 1.0
     environmental: float = 0.2
@@ -36,9 +36,7 @@ class SwitchingRule:
             mean_opinion = float(np.mean(neighbor_states))
             social_rate = self.social * (1 - state * mean_opinion) / 2
 
-        environment_rate = (
-            self.environmental * (1 - state * field) / 2
-        )
+        environment_rate = self.environmental * (1 - state * field) / 2
 
         return self.spontaneous + social_rate + environment_rate
 
@@ -58,7 +56,7 @@ class Agent:
         self.node_id = node_id
         self.state = state
         self.rule = rule
-        self.neighbors: list["Agent"] = []
+        self.neighbors: list[Agent] = []
 
     def propose_state(
         self,
@@ -70,10 +68,7 @@ class Agent:
     ) -> int:
         # Все агенты читают один и тот же снимок сети.
         state = snapshot[self.node_id]
-        neighbor_states = [
-            snapshot[neighbor.node_id]
-            for neighbor in self.neighbors
-        ]
+        neighbor_states = [snapshot[neighbor.node_id] for neighbor in self.neighbors]
 
         rate = self.rule.rate(
             state,
@@ -118,9 +113,7 @@ class SocialNetwork:
 
         # Первый проход: создаём агентов и помещаем их в узлы.
         for node in self.nodes:
-            state = (
-                1 if self.rng.random() < initial_plus_probability else -1
-            )
+            state = 1 if self.rng.random() < initial_plus_probability else -1
             agent = Agent(node, state, rule)
             self.agents[node] = agent
             self.graph.nodes[node]["agent"] = agent
@@ -128,8 +121,7 @@ class SocialNetwork:
         # Второй проход: устанавливаем ссылки на соседей.
         for node, agent in self.agents.items():
             agent.neighbors = [
-                self.agents[neighbor]
-                for neighbor in self.graph.neighbors(node)
+                self.agents[neighbor] for neighbor in self.graph.neighbors(node)
             ]
 
     def states(self) -> np.ndarray:
@@ -143,10 +135,7 @@ class SocialNetwork:
         if not np.isfinite(dt) or dt <= 0:
             raise ValueError("dt должно быть конечным и > 0.")
 
-        snapshot = {
-            node: agent.state
-            for node, agent in self.agents.items()
-        }
+        snapshot = {node: agent.state for node, agent in self.agents.items()}
 
         # Пока предложения вычисляются, реальные состояния не меняются.
         proposed = {
@@ -160,10 +149,7 @@ class SocialNetwork:
             for node, agent in self.agents.items()
         }
 
-        switches = sum(
-            proposed[node] != snapshot[node]
-            for node in self.nodes
-        )
+        switches = sum(proposed[node] != snapshot[node] for node in self.nodes)
 
         # Одновременное применение всех изменений.
         for node, state in proposed.items():
@@ -221,16 +207,16 @@ class Simulator:
 
 
 def plot_results(result: SimulationResult):
-    fig, axes = plt.subplots(
-        3, 1, figsize=(10, 9), constrained_layout=True
-    )
+    fig, axes = plt.subplots(3, 1, figsize=(10, 9), constrained_layout=True)
 
     axes[0].plot(
-        result.times, result.magnetization,
+        result.times,
+        result.magnetization,
         label="Среднее мнение M(t)",
     )
     axes[0].plot(
-        result.times, result.plus_fraction,
+        result.times,
+        result.plus_fraction,
         label="Доля состояния +1",
     )
     axes[0].set_ylim(-1.05, 1.05)

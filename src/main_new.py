@@ -1,10 +1,9 @@
-from typing import Callable, Hashable
+from collections.abc import Callable, Hashable
+
 import matplotlib.pyplot as plt
 import networkx as nx
 
-
-
-from Simulator import Simulator, SimulationResult
+from Simulator import SimulationResult, Simulator
 from SocialNetwork import SocialNetwork
 from SwitchingRule import SwitchingRule
 
@@ -13,16 +12,16 @@ ExternalField = Callable[[float, Hashable], float]
 
 
 def plot_results(result: SimulationResult):
-    fig, axes = plt.subplots(
-        3, 1, figsize=(10, 9), constrained_layout=True
-    )
+    fig, axes = plt.subplots(3, 1, figsize=(10, 9), constrained_layout=True)
 
     axes[0].plot(
-        result.times, result.magnetization,
+        result.times,
+        result.magnetization,
         label="Среднее мнение M(t)",
     )
     axes[0].plot(
-        result.times, result.plus_fraction,
+        result.times,
+        result.plus_fraction,
         label="Доля состояния +1",
     )
     axes[0].set_ylim(-1.05, 1.05)
@@ -51,7 +50,7 @@ def plot_results(result: SimulationResult):
     plt.show()
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     graph = nx.watts_strogatz_graph(
         n=200,
         k=8,
@@ -65,10 +64,8 @@ if __name__ == '__main__':
         environmental=0.4,
     )
 
-
     def external_field(time, node_id):
         return 0.7 if time < 25.0 else -0.7
-
 
     network = SocialNetwork(
         graph=graph,
