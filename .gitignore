@@ -1,0 +1,34 @@
+# Виртуальные окружения
+venv/
+.venv/
+env/
+ENV/
+
+# Кэш Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Переменные окружения и секреты
+.env
+.env.local
+*.pem
+*.key
+
+# Настройки IDE
+.vscode/
+.idea/
+*.swp
+
+# Логи и локальные базы
+*.log
+*.sqlite3
+db.sqlite3
+
+# Сборка пакетов
+dist/
+build/
+*.egg-info/
