@@ -1,11 +1,11 @@
-from typing import Callable, Hashable
+from collections.abc import Hashable
+
 import networkx as nx
 import numpy as np
 
-from SwitchingRule import SwitchingRule
 from Agent import Agent
-
-from main  import ExternalField
+from main import ExternalField
+from SwitchingRule import SwitchingRule
 
 
 class SocialNetwork:
@@ -39,9 +39,7 @@ class SocialNetwork:
 
         # Первый проход: создаём агентов и помещаем их в узлы.
         for node in self.nodes:
-            state = (
-                1 if self.rng.random() < initial_plus_probability else -1
-            )
+            state = 1 if self.rng.random() < initial_plus_probability else -1
             agent = Agent(node, state, rule)
             self.agents[node] = agent
             self.graph.nodes[node]["agent"] = agent
@@ -49,8 +47,7 @@ class SocialNetwork:
         # Второй проход: устанавливаем ссылки на соседей.
         for node, agent in self.agents.items():
             agent.neighbors = [
-                self.agents[neighbor]
-                for neighbor in self.graph.neighbors(node)
+                self.agents[neighbor] for neighbor in self.graph.neighbors(node)
             ]
 
     def states(self) -> np.ndarray:
@@ -64,10 +61,7 @@ class SocialNetwork:
         if not np.isfinite(dt) or dt <= 0:
             raise ValueError("dt должно быть конечным и > 0.")
 
-        snapshot = {
-            node: agent.state
-            for node, agent in self.agents.items()
-        }
+        snapshot = {node: agent.state for node, agent in self.agents.items()}
 
         # Пока предложения вычисляются, реальные состояния не меняются.
         proposed = {
@@ -81,10 +75,7 @@ class SocialNetwork:
             for node, agent in self.agents.items()
         }
 
-        switches = sum(
-            proposed[node] != snapshot[node]
-            for node in self.nodes
-        )
+        switches = sum(proposed[node] != snapshot[node] for node in self.nodes)
 
         # Одновременное применение всех изменений.
         for node, state in proposed.items():
