@@ -3,6 +3,14 @@
 import pytest
 
 
+def _record_delivery(pending, deliveries, target, available_at):
+    """The examples support only one unread delivery per recipient."""
+    if target in pending:
+        raise ValueError(f"unread delivery for {target}")
+    deliveries.append((target, available_at))
+    pending[target] = available_at
+
+
 def trace(plans, delay, *, publish=None, edges=None):
     """One external publication or one initial action by A, then relay on read."""
     if edges is None:
@@ -13,11 +21,8 @@ def trace(plans, delay, *, publish=None, edges=None):
 
     def send(node, step):
         if node in edges:
-            target = edges[node]
-            deliveries.append((target, step + delay))
-            pending[target] = step + delay
+            _record_delivery(pending, deliveries, edges[node], step + delay)
 
-    # These paths have at most one outstanding delivery per recipient.
     for step, plan in enumerate(plans):
         if len(plan) != len(set(plan)):
             raise ValueError("duplicate activation")
@@ -68,6 +73,15 @@ def test_cycle_stops_at_horizon():
     _, reads, pending = trace(["AB"] * 3, 1, edges={"A": "B", "B": "A"})
     assert reads == [("B", 1, 1), ("A", 2, 2)]
     assert pending == {"B": 3}
+
+
+def test_unread_delivery_cannot_be_overwritten():
+    pending = {"B": 1}
+    deliveries = [("B", 1)]
+    with pytest.raises(ValueError, match="unread delivery for B"):
+        _record_delivery(pending, deliveries, "B", 2)
+    assert pending == {"B": 1}
+    assert deliveries == [("B", 1)]
 
 
 def test_duplicate_slot_is_invalid():
