@@ -35,7 +35,12 @@ def record(key="d1", recipient="B", *, run="r1", **changes):
 
 
 def forward(key="d3", recipient="D", **changes):
-    fields = dict(message_id="m2", parent_message_id="m1", sender="B", sent_step=1)
+    fields = {
+        "message_id": "m2",
+        "parent_message_id": "m1",
+        "sender": "B",
+        "sent_step": 1,
+    }
     return record(key, recipient, **(fields | changes))
 
 
@@ -55,7 +60,9 @@ def test_reconstruct_fanout_and_forward_without_text_matching():
     assert first.message == second.message
     assert third.message == fourth.message
     check_forward(third.message, [first])
-    assert [(d.message.sender, d.recipient) for d in (first, second, third, fourth)] == [
+    assert [
+        (d.message.sender, d.recipient) for d in (first, second, third, fourth)
+    ] == [
         ("A", "B"),
         ("A", "C"),
         ("B", "D"),
@@ -77,7 +84,10 @@ def test_transport_retry_and_new_publication_to_same_recipient():
 @pytest.mark.parametrize(
     ("second", "error"),
     [
-        (record(body=Body(text="Изменено", emotion="negative")), "delivery_id_conflict"),
+        (
+            record(body=Body(text="Изменено", emotion="negative")),
+            "delivery_id_conflict",
+        ),
         (record("d2", "C", sender="X"), "message_id_conflict"),
         (record("d2", message_id="m2"), "news_id_conflict"),
         (record("d2"), "duplicate_target"),
