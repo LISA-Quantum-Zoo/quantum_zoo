@@ -98,9 +98,11 @@ def unique_deliveries(records: Iterable[DeliveryRecord]) -> list[Delivery]:
             continue
         if publications.setdefault(msg.message_id, msg) != msg:
             raise ValueError("message_id_conflict")
-        if msg.parent_message_id is None:
-            if roots.setdefault(msg.news_id, msg.message_id) != msg.message_id:
-                raise ValueError("news_id_conflict")
+        if (
+            msg.parent_message_id is None
+            and roots.setdefault(msg.news_id, msg.message_id) != msg.message_id
+        ):
+            raise ValueError("news_id_conflict")
         target = (msg.message_id, item.recipient)
         if target in targets:
             raise ValueError("duplicate_target")
