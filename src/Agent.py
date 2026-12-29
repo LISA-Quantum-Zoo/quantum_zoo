@@ -1,10 +1,10 @@
-from typing import Hashable
+from collections.abc import Hashable
+
 import numpy as np
 
-from SwitchingRule import SwitchingRule
-# from SocialNetwork import ExternalField
-
 from main import ExternalField
+from SwitchingRule import SwitchingRule
+
 
 class Agent:
     """Двухуровневый агент без памяти о предыдущих состояниях."""
@@ -21,7 +21,7 @@ class Agent:
         self.node_id = node_id
         self.state = state
         self.rule = rule
-        self.neighbors: list["Agent"] = []
+        self.neighbors: list[Agent] = []
 
     def propose_state(
         self,
@@ -33,10 +33,7 @@ class Agent:
     ) -> int:
         # Все агенты читают один и тот же снимок сети.
         state = snapshot[self.node_id]
-        neighbor_states = [
-            snapshot[neighbor.node_id]
-            for neighbor in self.neighbors
-        ]
+        neighbor_states = [snapshot[neighbor.node_id] for neighbor in self.neighbors]
 
         rate = self.rule.rate(
             state,
