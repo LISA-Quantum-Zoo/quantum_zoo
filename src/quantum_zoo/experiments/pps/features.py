@@ -11,6 +11,8 @@ from typing import NamedTuple, Self
 
 import numpy as np
 
+BRIER_ATOL = 1e-12
+
 
 class Features(NamedTuple):
     prior_deliveries: int
@@ -140,9 +142,9 @@ def _fit(rows, min_group):
         Predictor(
             "logistic",
             rate,
-            center=tuple(center),
-            scale=tuple(scale),
-            weights=tuple(weights),
+            center=tuple(map(float, center)),
+            scale=tuple(map(float, scale)),
+            weights=tuple(map(float, weights)),
         ),
     )
 
@@ -169,6 +171,8 @@ def compare(
     development = train | validation
     fit, check = [], []
     counts = {"train": Counter(), "validation": Counter()}
+    observed = set()
+    skipped = set()
     for row in rows:
         if row.base_graph_id in held_out:
             continue
@@ -179,11 +183,23 @@ def compare(
         part = "train" if row.base_graph_id in train else "validation"
         if row.outcome not in ("forward", "silent", "failed", "skipped"):
             raise ValueError("unknown outcome")
+        observed.add(row.base_graph_id)
+        if row.outcome == "skipped":
+            skipped.add(row.base_graph_id)
         counts[part][row.outcome] += 1
         if row.outcome in ("forward", "silent"):
             (fit if part == "train" else check).append(row)
 
+    labeled = {r.base_graph_id for part in (fit, check) for r in part}
     report = dict(
+        observed=sorted(observed),
+        labeled=sorted(labeled),
+        warnings={
+            "missing_graphs": sorted(development - observed),
+            "no_valid_labels": sorted(observed - labeled),
+            "check_full_skips": sorted(skipped),
+        },
+        brier_atol=BRIER_ATOL,
         train=sorted(train),
         validation=sorted(validation),
         held_out=sorted(held_out),
@@ -219,12 +235,17 @@ def compare(
         )
     eligible = [k for k, v in report["scores"].items() if v["ns_per_row"] <= max_ns]
     if eligible:
-        winner = min(eligible, key=lambda k: report["scores"][k]["brier"])
+        best = min(report["scores"][k]["brier"] for k in eligible)
+        winner = next(
+            k
+            for k in ("constant", "frequency", "logistic")
+            if k in eligible and report["scores"][k]["brier"] - best <= BRIER_ATOL
+        )
         report["selected"] = winner
         report["reason"] = (
             "no eligible improvement over constant"
             if winner == "constant"
-            else "lowest Brier score within budget"
+            else "simplest within Brier tolerance and budget"
         )
     else:
         report["reason"] = "time budget exceeded"
