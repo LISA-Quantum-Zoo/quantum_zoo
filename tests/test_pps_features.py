@@ -1,4 +1,5 @@
 import json
+from itertools import combinations
 from types import SimpleNamespace
 
 import pytest
@@ -138,3 +139,38 @@ def test_only_full_pilot_contributes_labels():
     with pytest.raises(ValueError, match="unknown"):
         run([Decision("G1", x, "timeout")])
     assert run(pilot())[1]["scores"]["frequency"]["skill"] == 1
+
+
+def test_three_fifths_no_signal():
+    x = Features(0, 1, 1)
+    train = [Decision("G1", x, "forward" if i < 3 else "silent") for i in range(5)]
+    for positives in combinations(range(5), 3):
+        rows = train + [
+            Decision("G2", x, "forward" if i in positives else "silent")
+            for i in range(5)
+        ]
+        models, report = run(rows)
+        assert models["constant"].predict(x) == 3 / 5
+        assert report["selected"] == "constant"
+
+
+def test_logistic_json_preserves_exact_threshold():
+    inputs = [Features(0, 1, 1), Features(0, 2, 2), Features(1, 4, 4)]
+    rows = [Decision("G1", x, "forward" if x[0] else "silent") for x in inputs]
+    model = run(rows + pilot()[6:])[0]["logistic"]
+    restored = Predictor.loads(model.dumps())
+    for x in inputs:
+        assert restored.predict(x) == model.predict(x)
+
+
+def test_full_log_warnings_survive_insufficient_labels():
+    x = Features(0, 1, 1)
+    rows = [Decision("G1", x, "skipped"), Decision("G2", x, "silent")]
+    _, report = run(rows, train={"G1", "missing"})
+    assert report["observed"] == ["G1", "G2"]
+    assert report["labeled"] == ["G2"]
+    assert report["warnings"] == {
+        "missing_graphs": ["missing"],
+        "no_valid_labels": ["G1"],
+        "check_full_skips": ["G1"],
+    }
