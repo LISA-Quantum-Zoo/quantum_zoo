@@ -17,6 +17,8 @@ Each factory call returns a fresh instrumented adapter. Record actual method
 names in calls and generator/measurement counts in effects. Record the packet
 at the model boundary in received. Normalize a successful proposal to outcome,
 optional body and parent_message_id, and next_state. Only apply() commits it.
+For scripted models pass expected_effects to check the activation count of
+generations or measurements. Leave it unset for model-specific behavior.
 Use a working copy for mutable models. Expose a stable public dict in snapshot()
 or Unavailable(reason) when no observation is allowed. The latter cannot prove
 private state isolation. Agree permitted observations with model authors first.
@@ -68,7 +70,10 @@ def observe(agent, kind):
     assert before == (agent.calls, agent.effects), f"{kind} / snapshot: side effect"
     assert first == second, f"{kind} / snapshot: unstable observation"
     if isinstance(first, Unavailable):
-        assert first.reason.strip(), f"{kind} / snapshot: missing reason"
+        reason = first.reason
+        assert isinstance(reason, str) and reason.strip(), (
+            f"{kind} / snapshot: invalid reason"
+        )
     else:
         assert isinstance(first, dict), f"{kind} / snapshot: expected mapping"
     return first
@@ -89,6 +94,9 @@ def validate(reply, inbox, kind):
     assert reply.get("parent_message_id") in parents, f"{rule}: parent_message_id"
     body = reply.get("body")
     assert isinstance(body, dict), f"{rule}: body"
+    # Mirror QZ-13 Body until it is available on main.
+    for field in body:
+        assert field in ("text", "emotion"), f"{rule}: body.{field} is forbidden"
     text = body.get("text")
     assert isinstance(text, str) and text.strip(), f"{rule}: body.text"
     colors = ("negative", "neutral", "positive")
@@ -101,14 +109,19 @@ def slot(agent, inbox, kind, *, skip=False):
     if skip:
         return "skipped"
     original = deepcopy(inbox)
+    before = observe(agent, kind)
     reply = agent.propose(inbox)
+    if not isinstance(before, Unavailable):
+        after = observe(agent, kind)
+        assert after == before, f"{kind} / propose: state changed before apply"
+    assert hasattr(agent, "received"), f"{kind} / receive: missing received"
     assert inbox == original == agent.received, f"{kind} / receive: packet changed"
     validate(reply, original, kind)
     agent.apply(reply["next_state"])
     return reply["outcome"]
 
 
-def check_agent(factory, kind, expected=None):
+def check_agent(factory, kind, expected=None, *, expected_effects=None):
     agent, peer = factory(), factory()
     assert agent is not peer, f"{kind} / factory: reused instance"
     initial = observe(agent, kind)
@@ -118,7 +131,13 @@ def check_agent(factory, kind, expected=None):
     assert not agent.calls, f"{kind} / skip: unexpected call"
     assert observe(agent, kind) == initial, f"{kind} / skip: state changed"
 
+    baseline = agent.effects
     result = slot(agent, packet(), kind)
+    if expected_effects is not None:
+        delta = agent.effects - baseline
+        assert delta == expected_effects, (
+            f"{kind} / activate: effects {delta} != {expected_effects}"
+        )
     methods = ["react"] if kind == "llm" else ["receive_messages", "emit_message"]
     assert agent.calls == methods, f"{kind} / activate: {agent.calls} != {methods}"
     if expected is not None:
@@ -208,7 +227,11 @@ def proposal(outcome, state):
     ],
 )
 def test_interface(kind, model, state, outcome):
-    assert check_agent(lambda: model(outcome), kind, outcome) == state
+    effects = 0 if kind == "classical" else 1
+    result = check_agent(
+        lambda: model(outcome), kind, outcome, expected_effects=effects
+    )
+    assert result == state
 
 
 def test_shared_memory():
@@ -251,6 +274,11 @@ def test_no_extra_measurement():
 @pytest.mark.parametrize(
     ("outcome", "body", "rule"),
     [
+        (
+            "forward",
+            {"text": "x", "emotion": "positive", "sender": "fake"},
+            "body.sender",
+        ),
         ("forward", {"text": "x"}, "body.emotion"),
         ("forward", {"text": "x", "emotion": "other"}, "body.emotion"),
         ("silent", {"text": "x", "emotion": "neutral"}, "silent with body"),
@@ -274,3 +302,50 @@ def test_reordered_deliveries():
 
     with pytest.raises(AssertionError, match="classical / receive: packet changed"):
         check_agent(lambda: Reversed("forward"), "classical")
+
+
+@pytest.mark.parametrize("invalid", [False, True])
+def test_reject_early_mutation(invalid):
+    class Eager(Language):
+        def react(self, inbox):
+            reply = super().react(inbox)
+            self.state["seen"].append("n1")
+            if invalid:
+                del reply["body"]["emotion"]
+            return reply
+
+        def apply(self, state):
+            pytest.fail("apply must not run after premature mutation")
+
+    with pytest.raises(AssertionError, match="llm / propose: state changed"):
+        check_agent(lambda: Eager("forward"), "llm")
+
+
+def test_double_measurement():
+    class Twice(Quantum):
+        def emit_message(self):
+            self.effects += 1
+            return super().emit_message()
+
+    with pytest.raises(AssertionError, match="quantum / activate: effects 2 != 1"):
+        check_agent(lambda: Twice("silent"), "quantum", expected_effects=1)
+
+
+def test_missing_received():
+    class Missing(Language):
+        def react(self, inbox):
+            reply = super().react(inbox)
+            del self.received
+            return reply
+
+    with pytest.raises(AssertionError, match="llm / receive: missing received"):
+        check_agent(lambda: Missing("silent"), "llm")
+
+
+def test_invalid_reason():
+    class Hidden(Quantum):
+        def snapshot(self):
+            return Unavailable(None)
+
+    with pytest.raises(AssertionError, match="quantum / snapshot: invalid reason"):
+        observe(Hidden("silent"), "quantum")
