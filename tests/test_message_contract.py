@@ -5,8 +5,7 @@ from pathlib import Path
 
 import pytest
 
-# Import from the repository root even without a pytest pythonpath setting.
-from src.quantum_zoo.contracts.message import (
+from quantum_zoo.contracts.message import (
     Body,
     Delivery,
     DeliveryRecord,
