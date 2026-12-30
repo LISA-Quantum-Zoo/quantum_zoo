@@ -1,9 +1,12 @@
 from dataclasses import dataclass
+
 import numpy as np
+
 
 @dataclass(frozen=True)
 class SwitchingRule:
     """Параметры и закон переключения."""
+
     spontaneous: float = 0.05
     social: float = 1.0
     environmental: float = 0.2
@@ -27,8 +30,6 @@ class SwitchingRule:
             mean_opinion = float(np.mean(neighbor_states))
             social_rate = self.social * (1 - state * mean_opinion) / 2
 
-        environment_rate = (
-            self.environmental * (1 - state * field) / 2
-        )
+        environment_rate = self.environmental * (1 - state * field) / 2
 
         return self.spontaneous + social_rate + environment_rate
