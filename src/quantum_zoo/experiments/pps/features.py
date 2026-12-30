@@ -12,6 +12,7 @@ from typing import NamedTuple, Self
 import numpy as np
 
 BRIER_ATOL = 1e-12
+REGRESSION_ORDER = ("prior_deliveries", "batch_size")
 
 
 class Features(NamedTuple):
@@ -86,7 +87,7 @@ class Predictor:
             bias, *coef = self.weights
             z = bias + sum(
                 w * (v - m) / s
-                for w, v, m, s in zip(coef, x, self.center, self.scale, strict=True)
+                for w, v, m, s in zip(coef, x[:2], self.center, self.scale, strict=True)
             )
             p = 1 / (1 + exp(-z)) if z >= 0 else exp(z) / (1 + exp(z))
         else:
@@ -96,20 +97,26 @@ class Predictor:
         return p
 
     def dumps(self) -> str:
-        return json.dumps(dict(order=Features._fields, **asdict(self)), allow_nan=False)
+        params = dict(order=Features._fields, **asdict(self))
+        if self.method == "logistic":
+            params["regression_order"] = REGRESSION_ORDER
+        return json.dumps(params, allow_nan=False)
 
     @classmethod
     def loads(cls, data: str) -> Self:
         params = json.loads(data)
         if params.pop("order") != list(Features._fields):
             raise ValueError("feature order mismatch")
+        if params["method"] == "logistic":
+            if params.pop("regression_order", None) != list(REGRESSION_ORDER):
+                raise ValueError("regression feature order mismatch")
         for key in ("center", "scale", "weights"):
             params[key] = tuple(params[key])
         return cls(**params)
 
 
 def _fit(rows, min_group):
-    x = np.array([r.features for r in rows], dtype=float)
+    x = np.array([r.features[:2] for r in rows], dtype=float)
     y = np.array([r.outcome == "forward" for r in rows], dtype=float)
     rate = float(y.mean())
     buckets = defaultdict(list)
@@ -199,6 +206,7 @@ def compare(
             "no_valid_labels": sorted(observed - labeled),
             "check_full_skips": sorted(skipped),
         },
+        regression_order=REGRESSION_ORDER,
         brier_atol=BRIER_ATOL,
         train=sorted(train),
         validation=sorted(validation),
