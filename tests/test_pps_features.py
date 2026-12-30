@@ -174,3 +174,21 @@ def test_full_log_warnings_survive_insufficient_labels():
         "no_valid_labels": ["G1"],
         "check_full_skips": ["G1"],
     }
+
+
+def test_first_regression_ignores_sender_count_but_keeps_it_in_snapshot():
+    rows = pilot()
+    model = run(rows)[0]["logistic"]
+    changed = [
+        Decision(
+            r.base_graph_id, Features(*r.features[:2], r.features.batch_size), r.outcome
+        )
+        for r in rows
+    ]
+    assert model == run(changed)[0]["logistic"]
+    assert model.predict(Features(0, 2, 1)) == model.predict(Features(0, 2, 2))
+    params = json.loads(model.dumps())
+    assert params["order"] == ["prior_deliveries", "batch_size", "distinct_senders"]
+    assert params.pop("regression_order") == ["prior_deliveries", "batch_size"]
+    with pytest.raises(ValueError, match="regression feature order"):
+        Predictor.loads(json.dumps(params))
