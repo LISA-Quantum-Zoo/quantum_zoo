@@ -10,14 +10,16 @@ class Probe:
     history: dict[str, int] = field(default_factory=dict)
     pending: list[str] = field(default_factory=list)
     events: list[tuple] = field(default_factory=list)
-    calls: list[tuple] = field(default_factory=list)
+    attempts: list[tuple] = field(default_factory=list)
+    generator_calls: list[int | None] = field(default_factory=list)
+    active: tuple | None = None
     publications: list[str] = field(default_factory=list)
     diagnostics: list[tuple] = field(default_factory=list)
     memory: tuple = ()
     rev: int = 4
 
     def slot(self, step, arrivals=(), *, scheduled=True, skip=False, replies=()):
-        # Arrivals are already available, in the order fixed by the plan.
+        # IDs arrive preordered by (available_step, sender, delivery_id).
         for key in arrivals:
             if key not in self.history:
                 self.history[key] = step
@@ -39,21 +41,32 @@ class Probe:
         # Scripted replies also bound the attempts allowed by this example.
         assert replies
         for attempt, outcome in enumerate(replies, 1):
-            self.calls.append((activation, attempt, packet, self.rev, self.memory))
+            self.attempts.append((activation, attempt, packet, self.rev, self.memory))
+            self.active = (activation, attempt)
+            count = {"budget_denied": 0, "timeout": None}.get(outcome, 1)
+            self.generator_calls.append(count)
             if outcome == "timeout" and attempt < len(replies):
                 self.events.append(("retry_pending", activation, attempt))
                 continue
-            if outcome in ("timeout", "invalid_output"):
+            if outcome in ("timeout", "invalid_output", "budget_denied"):
+                self.active = None
                 self.diagnostics.append((activation, packet, outcome))
                 self.events.append(("failed", activation, None))
                 return
-            assert outcome in ("silent", "forward")
-            self.memory = ("n1",)
-            self.rev += 1
-            if outcome == "forward":
-                self.publications.append(activation)
-            self.events.append((outcome, activation, int(outcome == "forward")))
+            self.accept(activation, attempt, outcome)
             return
+
+    def accept(self, activation, attempt, outcome):
+        if self.active != (activation, attempt):
+            self.diagnostics.append((activation, attempt, "late_reply"))
+            return
+        assert outcome in ("silent", "forward")
+        self.active = None
+        self.memory = ("n1",)
+        self.rev += 1
+        if outcome == "forward":
+            self.publications.append(activation)
+        self.events.append((outcome, activation, int(outcome == "forward")))
 
 
 def test_skip_exhausts_packet_but_new_delivery_allows_a_new_decision():
@@ -65,16 +78,16 @@ def test_skip_exhausts_packet_but_new_delivery_allows_a_new_decision():
     ]
     d.slot(3)
     assert d.events[-1] == ("empty", 3)
-    assert not d.pending and not d.calls
+    assert not d.pending and not d.attempts
     assert (d.rev, d.memory) == (4, ())
     d.slot(4, ("d3", "d6"), replies=("forward",))
     assert d.history == {"d3": 2, "d5": 2, "d6": 4}
-    assert d.calls == [("s4-D-0", 1, ("d6",), 4, ())]
+    assert d.attempts == [("s4-D-0", 1, ("d6",), 4, ())]
     assert d.events[-1] == ("forward", "s4-D-0", 1)
     assert (d.rev, d.memory) == (5, ("n1",))
     d.slot(5, ("d7",))
     assert d.history["d7"] == 5 and not d.pending
-    assert d.publications == ["s4-D-0"] and len(d.calls) == 1
+    assert d.publications == ["s4-D-0"] and len(d.attempts) == 1
 
 
 @pytest.mark.parametrize(
@@ -96,18 +109,22 @@ def test_no_publication_does_not_imply_silence(skip, replies, event, label, rev)
     )
     d.slot(3, ("d3",))
     assert d.events[-1] == ("empty", 3)
-    assert len(d.calls) == int(not skip) and not d.publications
+    assert len(d.attempts) == int(not skip) and not d.publications
 
 
 def test_unscheduled_inputs_wait_and_retry_reuses_the_reserved_snapshot():
     d = Probe()
     d.slot(2, ("d3",), scheduled=False)
     assert d.events == [("received", 2, "d3"), ("unscheduled", 2)]
-    assert d.pending == ["d3"] and not d.calls
+    assert d.pending == ["d3"] and not d.attempts
     d.slot(3, ("d5",), replies=("timeout", "forward"))
-    assert d.calls == [("s3-D-0", i, ("d3", "d5"), 4, ()) for i in (1, 2)]
+    assert d.attempts == [("s3-D-0", i, ("d3", "d5"), 4, ()) for i in (1, 2)]
     assert d.events[-2:] == [("retry_pending", "s3-D-0", 1), ("forward", "s3-D-0", 1)]
     assert not d.pending and not d.diagnostics
+    assert d.generator_calls == [None, 1]
+    assert d.rev == 5 and d.publications == ["s3-D-0"]
+    d.accept("s3-D-0", 1, "forward")
+    assert d.diagnostics == [("s3-D-0", 1, "late_reply")]
     assert d.rev == 5 and d.publications == ["s3-D-0"]
 
 
@@ -115,3 +132,22 @@ def test_silence_advances_revision_even_if_snapshot_is_unchanged():
     d = Probe(memory=("n1",))
     d.slot(2, ("d3",), replies=("silent",))
     assert (d.rev, d.memory) == (5, ("n1",))
+
+
+def test_budget_denial_counts_as_an_attempt_without_generation():
+    d = Probe()
+    d.slot(2, ("d3",), replies=("budget_denied",))
+    assert len(d.attempts) == 1 and d.generator_calls == [0]
+    assert d.events[-1] == ("failed", "s2-D-0", None)
+    assert d.rev == 4 and not d.publications
+
+
+@pytest.mark.parametrize(
+    ("first", "rev", "memory"), [("silent", 5, ("n1",)), ("timeout", 4, ())]
+)
+def test_new_delivery_uses_last_accepted_snapshot(first, rev, memory):
+    d = Probe()
+    d.slot(2, ("d3", "d5"), replies=(first,))
+    d.slot(4, ("d6",), replies=("forward",))
+    assert d.attempts[1:] == [("s4-D-0", 1, ("d6",), rev, memory)]
+    assert d.rev == rev + 1 and d.publications == ["s4-D-0"]
