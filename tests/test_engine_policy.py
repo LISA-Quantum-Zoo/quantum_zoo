@@ -62,9 +62,12 @@ def test_bad_features_never_reach_predictor(features):
 def test_bypass_and_empty_slots():
     selector = bind(fixed(), pytest.fail, pytest.fail)
     for agent in ("C", "D"):
-        assert selector.decide(
-            agent=agent, step=1, inbox=[delivery(1, agent)], history=list
-        ) is None
+        assert (
+            selector.decide(
+                agent=agent, step=1, inbox=[delivery(1, agent)], history=list
+            )
+            is None
+        )
     assert selector.decide(agent="B", step=1, inbox=[], history=list) is None
 
 
@@ -99,7 +102,14 @@ def scenario(engine, selector=None):
 def client(calls):
     async def react(req):
         calls.append((req["step"], req["state_rev"], req["attempt"]))
-        keys = ("version", "run_id", "activation_id", "agent_id", "attempt", "state_rev")
+        keys = (
+            "version",
+            "run_id",
+            "activation_id",
+            "agent_id",
+            "attempt",
+            "state_rev",
+        )
         reply = {k: req[k] for k in keys}
         if req["step"] == 5:
             return reply | dict(outcome="error")
@@ -157,7 +167,9 @@ def test_pilot_parity(components, score):
 def test_saved_pair_and_random_control(components):
     engine, _, features = components
     config = dict(
-        report=dict(topology_id="t", reachable_pairs=[[0.3, 0.5]], predictor_version="v"),
+        report=dict(
+            topology_id="t", reachable_pairs=[[0.3, 0.5]], predictor_version="v"
+        ),
         topology_id="t",
         pair=(0.3, 0.5),
         kinds=KINDS,
@@ -176,3 +188,39 @@ def test_saved_pair_and_random_control(components):
     calls.clear()
     asyncio.run(scenario(engine, random).advance(6, client(calls)))
     assert calls == [(3, 0, 1)]
+
+
+def test_bridge_skip_prevents_downstream_delivery(components):
+    engine, policies, features = components
+    plan = {1: [engine.Slot("B", "n", 1)], 2: [engine.Slot("C", "n", 2)]}
+
+    def run(selector):
+        sim = engine.Simulation(
+            "r",
+            {a: {} for a in KINDS},
+            {"B": ["C"]},
+            [delivery(1)],
+            plan,
+            selector=selector,
+        )
+        calls = []
+
+        async def react(req):
+            reply = await client(calls)(req)
+            if req["agent_id"] == "B":
+                reply.update(
+                    outcome="forward",
+                    parent_message_id="m1",
+                    body=req["inbox"][0]["message"]["body"],
+                )
+            return reply
+
+        return asyncio.run(sim.advance(3, react)), calls
+
+    policy = policies.Policy("threshold", 0.3)
+    skipped, calls = run(bind(policy, features.before_call, lambda x: 0.29))
+    assert not calls and skipped.log[2]["slots"] == [("C", [], "empty", 0)]
+    assert "decisions" not in skipped.log[2]
+    called, calls = run(bind(policy, features.before_call, lambda x: 0.3))
+    assert len(calls) == 2 and called.log[2]["slots"][0][2] == "silent"
+    assert "decisions" not in called.log[2]
