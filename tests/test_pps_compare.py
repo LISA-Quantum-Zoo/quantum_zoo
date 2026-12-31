@@ -199,3 +199,15 @@ def test_partial_cost_audit_preserves_common_support():
     assert report["audit"][0]["calls"] == dict(full=100, threshold=70, random=None)
     for mode in ("full", "threshold", "random"):
         assert report["main"]["stats"][mode]["n"] == 1
+
+
+@pytest.mark.parametrize("value", ["false", "true", 0, 1, None])
+def test_completion_requires_json_boolean(value):
+    rows = [case(i) | {"completed": value} for i in (1, 2)]
+    with pytest.raises(ValueError, match="completed"):
+        compare(PLAN, json.loads(json.dumps(rows)))
+
+
+def test_systematic_failure_requires_json_boolean():
+    with pytest.raises(ValueError, match="systematic_failure"):
+        compare(PLAN | {"systematic_failure": 0}, [case(1), case(2)])
