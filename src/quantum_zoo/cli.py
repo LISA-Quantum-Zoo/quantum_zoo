@@ -93,7 +93,7 @@ async def react(req):
     return reply
 
 
-async def execute(data, folder, run_id, engine, events, states):
+async def execute(data, run_id, engine, events, states):
     graph, source = data["graph"], data["source"]
     initial = dict(
         message_id="initial",
@@ -131,8 +131,10 @@ async def execute(data, folder, run_id, engine, events, states):
 
 def run(data, output):
     try:
-        from quantum_zoo.engine import step
+        import quantum_zoo.engine.step as step
     except ModuleNotFoundError as exc:
+        if exc.name not in {"quantum_zoo.engine", "quantum_zoo.engine.step"}:
+            raise
         raise ValueError("run requires QZ-28 (#15), see docs/cli.md") from exc
 
     run_id = uuid4().hex
@@ -140,27 +142,49 @@ def run(data, output):
     folder.mkdir(parents=True, exist_ok=False)
     print(folder, flush=True)
     events, states = [], []
-    save(folder, "summary", dict(status="incomplete", reason="interrupted", steps=0))
-    try:
-        save(
-            folder,
+    errors = []
+
+    def persist(name, value):
+        try:
+            save(folder, name, value)
+        except (OSError, ValueError, TypeError) as exc:
+            errors.append((name, exc))
+
+    persist("summary", dict(status="incomplete", reason="interrupted", steps=0))
+    if not errors:
+        persist(
             "manifest",
-            dict(run_id=run_id, scenario=data, version="scripted-v1"),
+            dict(
+                run_id=run_id,
+                scenario=data,
+                version="scripted-v1",
+                last_step=data["horizon"] - 1,
+            ),
         )
-        asyncio.run(execute(data, folder, run_id, step, events, states))
-        if len(events) != data["horizon"] or len(states) != len(events):
-            raise RuntimeError("incomplete history")
-    except BaseException as exc:
-        save(
-            folder,
-            "summary",
-            dict(status="incomplete", reason=type(exc).__name__, steps=len(events)),
+    if not errors:
+        try:
+            asyncio.run(execute(data, run_id, step, events, states))
+            if len(events) != data["horizon"] or len(states) != len(events):
+                raise RuntimeError("incomplete history")
+        except BaseException as exc:
+            errors.append((None, exc))
+
+    # Each artifact is independent. Never replace a failure with a cleanup error.
+    persist("events", events)
+    persist("states", states)
+    if not errors:
+        persist("summary", dict(status="complete", steps=len(events)))
+    if errors:
+        artifact, first = errors[0]
+        summary = dict(
+            status="incomplete", reason=type(first).__name__, steps=len(events)
         )
-        raise
-    finally:
-        save(folder, "events", events)
-        save(folder, "states", states)
-    save(folder, "summary", dict(status="complete", steps=len(events)))
+        if artifact:
+            summary["artifact"] = artifact
+        persist("summary", summary)
+        for name, error in errors[1:]:
+            print(f"Could not save {name}: {error}", file=sys.stderr)
+        raise first
 
 
 def main(argv=None):
