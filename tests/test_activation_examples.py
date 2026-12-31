@@ -12,6 +12,7 @@ class Probe:
     events: list[tuple] = field(default_factory=list)
     attempts: list[tuple] = field(default_factory=list)
     generator_calls: list[int | None] = field(default_factory=list)
+    usage: dict[tuple, dict] = field(default_factory=dict)
     active: tuple | None = None
     publications: list[str] = field(default_factory=list)
     diagnostics: list[tuple] = field(default_factory=list)
@@ -56,7 +57,14 @@ class Probe:
             self.accept(activation, attempt, outcome)
             return
 
-    def accept(self, activation, attempt, outcome):
+    def accept(self, activation, attempt, outcome, *, usage=None):
+        key = (activation, attempt)
+        if usage is not None:
+            index = next(i for i, row in enumerate(self.attempts) if row[:2] == key)
+            assert self.generator_calls[index] in (None, usage["calls"])
+            previous = self.usage.setdefault(key, dict(usage))
+            assert previous == usage
+            self.generator_calls[index] = usage["calls"]
         if self.active != (activation, attempt):
             self.diagnostics.append((activation, attempt, "late_reply"))
             return
@@ -78,6 +86,7 @@ def test_skip_exhausts_packet_but_new_delivery_allows_a_new_decision():
     ]
     d.slot(3)
     assert d.events[-1] == ("empty", 3)
+    assert d.history == {"d3": 2, "d5": 2}
     assert not d.pending and not d.attempts
     assert (d.rev, d.memory) == (4, ())
     d.slot(4, ("d3", "d6"), replies=("forward",))
@@ -151,3 +160,16 @@ def test_new_delivery_uses_last_accepted_snapshot(first, rev, memory):
     d.slot(4, ("d6",), replies=("forward",))
     assert d.attempts[1:] == [("s4-D-0", 1, ("d6",), rev, memory)]
     assert d.rev == rev + 1 and d.publications == ["s4-D-0"]
+
+
+def test_late_usage_counts_once_without_reopening_failed_activation():
+    d = Probe()
+    d.slot(2, ("d3",), replies=("timeout",))
+    assert d.generator_calls == [None]
+    usage = {"calls": 1, "prompt_tokens": 68, "completion_tokens": 19}
+    for _ in range(2):
+        d.accept("s2-D-0", 1, "forward", usage=usage)
+    assert d.generator_calls == [1]
+    assert d.usage == {("s2-D-0", 1): usage}
+    assert (d.rev, d.memory, d.publications) == (4, (), [])
+    assert d.events[-1] == ("failed", "s2-D-0", None)
