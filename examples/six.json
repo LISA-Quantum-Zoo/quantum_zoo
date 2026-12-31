@@ -1,0 +1,10 @@
+{
+  "scenario_id": "bridge6",
+  "agent_mode": "scripted",
+  "allow_remote": false,
+  "horizon": 3,
+  "graph": {"A": ["B", "C"], "B": ["D"], "C": ["D"], "D": ["E", "F"], "E": [], "F": []},
+  "source": "A",
+  "text": "Open at noon",
+  "forced_skip": ["C"]
+}
