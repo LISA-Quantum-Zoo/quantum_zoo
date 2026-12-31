@@ -336,3 +336,38 @@ def test_sink_publication_and_snapshot_isolation():
     assert message["body"] == BODY
     result.log.clear()
     assert len(sim.snapshot().log) == 2
+
+
+def test_selection_survives_rollback_without_repeated_scoring():
+    class Selector:
+        def validate(self, agents, plan):
+            assert "C" in agents and 1 in plan
+
+        def decide(self, *, agent, step, inbox, history):
+            assert agent == "C" and step == 1 and not list(history())
+            assert inbox == [external("C")]
+            scores.append(agent)
+            return dict(action="call", selection_ns=3, feature_ns=1)
+
+    scores = []
+    sim = Simulation(
+        "r",
+        {"C": {}},
+        {},
+        [external("C")],
+        {1: [Slot("C", "n", 1)]},
+        selector=Selector(),
+    )
+
+    async def react(req):
+        if req["attempt"] == 1:
+            return proposal(req) | {"state_rev": 999}
+        return proposal(req, "silent")
+
+    with pytest.raises(ValueError, match="state_rev"):
+        asyncio.run(sim.advance(2, react))
+    assert sim.snapshot().step == 1
+    result = asyncio.run(sim.advance(1, react))
+    assert scores == ["C"] and len(sim.timings) == 1
+    (decision,) = result.log[1]["decisions"]
+    assert decision["action"] == "call" and "selection_ns" not in decision
