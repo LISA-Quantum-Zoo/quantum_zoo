@@ -167,7 +167,9 @@ def compare(plan, rows):
             matched[key] = metrics
         times = {m: _half(row[m]["reach"]) for m in MODES}
         audit.append(
-            dict(key=key, excluded_from_matched=reason, metrics=metrics, half_step=times)
+            dict(
+                key=key, excluded_from_matched=reason, metrics=metrics, half_step=times
+            )
         )
     failure = (len(rows) - len(valid)) / len(rows)
     blocked = plan["systematic_failure"] or failure > plan["max_failure"]
