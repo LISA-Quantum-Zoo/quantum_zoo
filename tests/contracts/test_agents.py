@@ -17,7 +17,9 @@ Each factory call returns a fresh instrumented adapter. Record actual method
 names in calls and generator/measurement counts in effects. Record the packet
 at the model boundary in received. Normalize a successful proposal to outcome,
 optional body and parent_message_id, and next_state. Only apply() commits it.
-For scripted models pass expected_effects to check the activation count of
+For LLMs expose the full proposed memory as next_state and the committed
+memory in snapshot() when observable. Normalize failures to outcome=error
+without next_state, body or parent. For scripted models pass expected_effects to check the activation count of
 generations or measurements. Leave it unset for model-specific behavior.
 Use a working copy for mutable models. Expose a stable public dict in snapshot()
 or Unavailable(reason) when no observation is allowed. The latter cannot prove
@@ -82,8 +84,12 @@ def observe(agent, kind):
 def validate(reply, inbox, kind):
     rule = f"{kind} / reply"
     assert isinstance(reply, dict), f"{rule}: expected mapping"
-    assert reply.get("next_state") is not None, f"{rule}: next_state"
     outcome = reply.get("outcome")
+    if kind == "llm" and outcome == "error":
+        for field in ("next_state", "body", "parent_message_id", "text"):
+            assert field not in reply, f"{rule}: error with {field}"
+        return
+    assert reply.get("next_state") is not None, f"{rule}: next_state"
     assert outcome in ("silent", "forward"), f"{rule}: outcome"
     if outcome == "silent":
         assert "text" not in reply, f"{rule}: silent with text"
@@ -117,7 +123,14 @@ def slot(agent, inbox, kind, *, skip=False):
     assert hasattr(agent, "received"), f"{kind} / receive: missing received"
     assert inbox == original == agent.received, f"{kind} / receive: packet changed"
     validate(reply, original, kind)
+    if reply["outcome"] == "error":
+        return "error"
+    check_memory = kind == "llm" and isinstance(before, dict)
+    if check_memory:
+        expected = deepcopy(reply["next_state"])
     agent.apply(reply["next_state"])
+    if check_memory:
+        assert observe(agent, kind) == expected, f"{kind} / apply: next_state"
     return reply["outcome"]
 
 
@@ -162,6 +175,7 @@ class Probe:
         return self.state
 
     def apply(self, state):
+        self.state.clear()
         self.state.update(state)
 
 
@@ -203,6 +217,8 @@ class Language(Probe):
         self.calls.append("react")
         self.effects += 1
         self.received = deepcopy(inbox)
+        if self.outcome == "error":
+            return {"outcome": "error", "code": "invalid_output"}
         return proposal(self.outcome, {"seen": ["n1"]})
 
     def propose(self, inbox):
@@ -349,3 +365,38 @@ def test_invalid_reason():
 
     with pytest.raises(AssertionError, match="quantum / snapshot: invalid reason"):
         observe(Hidden("silent"), "quantum")
+
+
+@pytest.mark.parametrize("outcome", ["silent", "forward"])
+@pytest.mark.parametrize("merge", [False, True])
+def test_llm_requires_full_replacement(outcome, merge):
+    class Broken(Language):
+        def __init__(self):
+            super().__init__(outcome)
+            self.state["obsolete"] = True
+
+        def apply(self, state):
+            if merge:
+                self.state.update(state)
+
+    with pytest.raises(AssertionError, match="llm / apply: next_state"):
+        check_agent(Broken, "llm")
+
+
+def test_llm_error_preserves_memory():
+    class Failed(Language):
+        def apply(self, state):
+            pytest.fail("error must not commit")
+
+    result = check_agent(lambda: Failed("error"), "llm", "error", expected_effects=1)
+    assert result == {"seen": []}
+
+
+def test_double_generation():
+    class Twice(Language):
+        def react(self, inbox):
+            self.effects += 1
+            return super().react(inbox)
+
+    with pytest.raises(AssertionError, match="llm / activate: effects 2 != 1"):
+        check_agent(lambda: Twice("silent"), "llm", expected_effects=1)
