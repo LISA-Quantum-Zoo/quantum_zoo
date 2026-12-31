@@ -64,8 +64,10 @@ def _prepare(view, slots, run_id):
 
 
 async def _execute(requests, slots, react, parallel, attempts):
+    coordinator = asyncio.current_task()
+
     async def invoke(request):
-        if asyncio.current_task().cancelling():
+        if coordinator.cancelling() or asyncio.current_task().cancelling():
             raise asyncio.CancelledError
         # Reserve only when dispatch starts, before yielding to the adapter.
         key = request["activation_id"]
