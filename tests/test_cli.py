@@ -163,3 +163,30 @@ def test_internal_import_failure(tmp_path, monkeypatch):
     monkeypatch.setattr(builtins, "__import__", broken)
     with pytest.raises(ModuleNotFoundError, match="internal dependency"):
         cli.run(read(SIX), tmp_path / "unused")
+
+
+@pytest.mark.parametrize("target", ["events", "states", "summary"])
+def test_interrupt_during_replace(tmp_path, monkeypatch, target):
+    pytest.importorskip("quantum_zoo.engine.step")
+    out = tmp_path / "interrupted"
+    replace = Path.replace
+    interrupted = False
+
+    def interrupt_once(path, destination):
+        nonlocal interrupted
+        if (
+            not interrupted
+            and destination == out / f"{target}.json"
+            and (target != "summary" or read(path)["status"] == "complete")
+        ):
+            interrupted = True
+            raise KeyboardInterrupt
+        return replace(path, destination)
+
+    monkeypatch.setattr(Path, "replace", interrupt_once)
+    assert cli.main(["run", "--scenario", str(SIX), "--output", str(out)]) == 130
+    assert read(out / "summary.json") == dict(
+        status="incomplete", reason="KeyboardInterrupt", steps=3, artifact=target
+    )
+    for name in {"events", "states"} - {target}:
+        assert len(read(out / f"{name}.json")) == 3
