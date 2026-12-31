@@ -8,7 +8,8 @@ For each topology supply confirmed calls from separate tuning cascades,
 with None for unknown costs or invalid runs. Use the same full reference
 for all candidates of one scenario. Average repeat, condition, then graph
 on common support. Choose the smaller parameter on equal distance.
-A matched mean does not imply matched individual triples (QZ-17).
+Use reachable_pairs for the main QZ-62 plan. matched_pairs describes tuning
+means only. Recheck costs for each held-out triple independently (QZ-17).
 """
 
 from collections import defaultdict
@@ -71,6 +72,17 @@ class Costs:
     threshold: dict[float, int | None]
     random: dict[float, int | None]
 
+    @classmethod
+    def from_dict(cls, record):
+        """Restore numeric grid keys from a JSON registry run."""
+        data = dict(record)
+        for mode in ("threshold", "random"):
+            grid = data[mode]
+            data[mode] = {_unit(float(p)): n for p, n in grid.items()}
+            if len(data[mode]) != len(grid):
+                raise ValueError("duplicate parameter")
+        return cls(**data)
+
 
 def _saving(rows, mode, parameter):
     groups = defaultdict(lambda: defaultdict(list))
@@ -90,9 +102,12 @@ def tune(
     targets: list[float],
     band_pp: float,
     epsilon_pp: float,
+    topology_id: str,
     predictor_version: str,
 ):
     """One topology. Fractions for targets, percentage points for tolerances."""
+    if not topology_id.strip():
+        raise ValueError("missing topology_id")
     if not tuning or tuning & held_out or not predictor_version.strip():
         raise ValueError("invalid split or predictor version")
     for grid in (taus, qs, targets):
@@ -129,7 +144,8 @@ def tune(
         for p, saving in savings.items():
             table.append(dict(mode=mode, parameter=p, saving=float(saving)))
 
-    pairs = []
+    reachable_pairs = []
+    matched_pairs = []
     for target in targets:
         goal = Fraction(str(target))
         tau, q = [min(grid, key=lambda p: (abs(grid[p] - goal), p)) for grid in choices]
@@ -138,15 +154,17 @@ def tune(
         level = dict(target=target, tau=tau, q=q, gap_pp=float(gap))
         if 100 * max(abs(a - goal), abs(b - goal)) > band:
             level["status"] = "outside_band"
-        elif gap > epsilon:
-            level["status"] = "unmatched"
         else:
-            level["status"] = "matched"
-            if [tau, q] not in pairs:
-                pairs.append([tau, q])
+            pair = [tau, q]
+            if pair not in reachable_pairs:
+                reachable_pairs.append(pair)
+            level["status"] = "matched" if gap <= epsilon else "unmatched"
+            if gap <= epsilon and pair not in matched_pairs:
+                matched_pairs.append(pair)
         levels.append(level)
 
     return dict(
+        topology_id=topology_id,
         predictor_version=predictor_version,
         skip="p < tau or u < q, according to mode",
         on_skip="close batch, preserve model memory and delivery history",
@@ -158,5 +176,6 @@ def tune(
         included=[[r.base, r.condition, r.repeat] for r in valid],
         table=table,
         levels=levels,
-        pairs=pairs,
+        reachable_pairs=reachable_pairs,
+        matched_pairs=matched_pairs,
     )
