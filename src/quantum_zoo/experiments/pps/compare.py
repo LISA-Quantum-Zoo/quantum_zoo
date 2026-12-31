@@ -18,6 +18,7 @@ import json
 import sys
 from collections import defaultdict
 from fractions import Fraction
+from math import isclose
 from statistics import mean
 
 import numpy as np
@@ -94,9 +95,13 @@ def _decision(interval, limit):
     if interval is None:
         return "insufficient"
     low, high = interval
-    if high <= limit:
+    # Float subtraction and conversion to percentage points can amplify
+    # rounding (100 * (1 - 0.95) > 5). This is not a scientific margin.
+    if high <= limit or isclose(high, limit, rel_tol=1e-14, abs_tol=1e-13):
         return "within"
-    return "exceeded" if low > limit else "insufficient"
+    if low > limit and not isclose(low, limit, rel_tol=1e-14, abs_tol=1e-13):
+        return "exceeded"
+    return "insufficient"
 
 
 def _summary(rows, total, plan, blocked):
@@ -121,7 +126,9 @@ def _summary(rows, total, plan, blocked):
         eligible = passed and known and savings["mean"] > 0
         checks[mode] = dict(tests=tests, eligible=eligible)
     bases = len(stats["delta"]["bases"])
-    return dict(n=len(rows), bases=bases, stats=stats, checks=checks)
+    return dict(
+        n=len(rows), bases=bases, retained=len(rows) / total, stats=stats, checks=checks
+    )
 
 
 def compare(plan, rows):
@@ -158,7 +165,10 @@ def compare(plan, rows):
         valid[key] = metrics
         if reason is None:
             matched[key] = metrics
-        audit.append(dict(key=key, excluded_from_matched=reason, metrics=metrics))
+        times = {m: _half(row[m]["reach"]) for m in MODES}
+        audit.append(
+            dict(key=key, excluded_from_matched=reason, metrics=metrics, half_step=times)
+        )
     failure = (len(rows) - len(valid)) / len(rows)
     blocked = plan["systematic_failure"] or failure > plan["max_failure"]
     return dict(
