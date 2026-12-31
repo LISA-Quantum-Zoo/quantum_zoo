@@ -4,7 +4,10 @@ Pass validated QZ-13 delivery dictionaries (including future external inputs),
 ordered adjacency lists and a plan indexed by absolute step starting at zero.
 Each Slot selects one news item and carries its preassigned seed. Adapters
 return normalized proposals, with expected client failures mapped to error.
-One attempt per slot. Use parallel=False for a shared external client.
+One attempt per dispatched slot per advance. Use parallel=False for a shared external client.
+Attempts survive rollback within this Simulation. Never reuse run_id after
+losing these counters. A QZ-17 planner must omit slots for (agent, news)
+already published, using committed publications including zero fan-out.
 The internal request is not the wire API. Adapters own profile and budget data.
 """
 
@@ -38,20 +41,19 @@ def _prepare(view, slots, run_id):
     agents = [s.agent for s in slots]
     if len(set(agents)) != len(agents) or not set(agents) <= view.states.keys():
         raise ValueError("duplicate or unknown agent")
+    packets = {}
+    for item in view.pending:
+        key = (item["recipient"], item["message"]["news_id"])
+        packets.setdefault(key, []).append(item)
     requests = []
     for i, slot in enumerate(slots):
-        packet = [
-            d
-            for d in view.pending
-            if d["recipient"] == slot.agent and d["message"]["news_id"] == slot.news
-        ]
+        packet = packets.get((slot.agent, slot.news), ())
         request = dict(
             version="0.1",
             run_id=run_id,
             activation_id=f"s{view.step}.{i}",
             agent_id=slot.agent,
             state_rev=view.revisions[slot.agent],
-            attempt=1,
             seed=slot.seed,
             step=view.step,
             state=view.states[slot.agent],
@@ -61,8 +63,14 @@ def _prepare(view, slots, run_id):
     return requests
 
 
-async def _execute(requests, slots, react, parallel):
+async def _execute(requests, slots, react, parallel, attempts):
     async def invoke(request):
+        if asyncio.current_task().cancelling():
+            raise asyncio.CancelledError
+        # Reserve only when dispatch starts, before yielding to the adapter.
+        key = request["activation_id"]
+        attempts[key] = attempts.get(key, 0) + 1
+        request["attempt"] = attempts[key]
         return deepcopy(await react(deepcopy(request)))
 
     work = {
@@ -129,6 +137,7 @@ class Simulation:
                 continue
             unique[key] = item
             self._future.setdefault(step, []).append(item)
+        self._attempts = {}
         self._view = Snapshot(deepcopy(states), dict.fromkeys(states, 0))
         self._busy = False
 
@@ -145,7 +154,7 @@ class Simulation:
             sent_step=req["step"],
             body=reply["body"],
         )
-        return [
+        return message, [
             dict(
                 delivery_id=f"{mid}.{i}",
                 recipient=target,
@@ -178,12 +187,13 @@ class Simulation:
         arrivals = self._future.get(step, [])
         view.pending = current.pending + arrivals
         requests = _prepare(view, slots, self._run)
-        replies = await _execute(requests, slots, react, parallel)
+        replies = await _execute(requests, slots, react, parallel, self._attempts)
         if asyncio.current_task().cancelling():
             raise asyncio.CancelledError
         for i, reply in replies.items():
             _validate(requests[i], reply)
 
+        publications = []
         outgoing, events, consumed = [], [], set()
         for i, req in enumerate(requests):
             agent = req["agent_id"]
@@ -199,13 +209,18 @@ class Simulation:
                     view.states[agent] = reply["next_state"]
                     view.revisions[agent] += 1
                     if outcome == "forward":
-                        outgoing.extend(self._publish(req, reply))
+                        message, deliveries = self._publish(req, reply)
+                        publications.append(message)
+                        outgoing.extend(deliveries)
             events.append((agent, ids, outcome, view.revisions[agent]))
         view.pending = [d for d in view.pending if d["delivery_id"] not in consumed]
         record = dict(step=step, arrivals=arrivals, slots=events, sent=outgoing)
-        view.log = current.log + [record]
+        record["publications"] = publications
+        view.log = current.log
         view.step += 1
         # One synchronous commit. No worker ever receives a reference to the view.
         self._future.pop(step, None)
         self._future.setdefault(step + 1, []).extend(outgoing)
+        view.log.append(record)
+        self._attempts.clear()
         self._view = view
