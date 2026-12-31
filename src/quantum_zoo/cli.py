@@ -147,7 +147,7 @@ def run(data, output):
     def persist(name, value):
         try:
             save(folder, name, value)
-        except (OSError, ValueError, TypeError) as exc:
+        except (OSError, ValueError, TypeError, KeyboardInterrupt) as exc:
             errors.append((name, exc))
 
     persist("summary", dict(status="incomplete", reason="interrupted", steps=0))
