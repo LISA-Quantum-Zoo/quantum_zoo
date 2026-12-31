@@ -38,40 +38,106 @@ Python 3.13.7. Для CI базовая версия 3.12. Демонстрац�
 `python -m pytest -q`. Результат S — 173 passed без пропусков.
 Команды T ниже задают файлы относительно tests для повторной проверки.
 
+Для совместной проверки S в CI и локально запускайте из корня сборки
+следующий блок PowerShell 7. Число тестов относится только к этим версиям.
+Даже если pytest вернул ноль, пропуск зависимого модуля прерывает проверку.
+
+```powershell
+python -m ruff check .
+if ($LASTEXITCODE) { throw 'Ruff check failed' }
+python -m ruff format --check .
+if ($LASTEXITCODE) { throw 'Ruff format failed' }
+python -m pytest -q --junitxml=integration.xml
+if ($LASTEXITCODE) { throw 'Tests failed' }
+$report = [xml](Get-Content -Raw integration.xml)
+if ($report.SelectNodes('//testcase').Count -ne 173 -or $report.SelectNodes('//skipped').Count) {
+    throw 'Incomplete integration suite'
+}
+```
+
 ## Проверка выходов V
+
+Проверка привязана к six.json и запускается из корня S. На каждом шаге
+сверяем все отправления с публикациями, входы с отправлениями прошлого
+шага, затем пакеты, исходы и снимки всех шести узлов. Доставки за
+горизонтом проверяем при отправке. Для отрицательной проверки в копии
+first очистите одновременно `events[0].sent` и `events[1].arrivals`.
+Проверка должна завершиться ошибкой на шаге 0.
 
 ```powershell
 function Test-DemoRun($dir, $n) {
     $ErrorActionPreference = 'Stop'
-    $m = Get-Content -Raw "$dir/manifest.json" | ConvertFrom-Json
-    $s = Get-Content -Raw "$dir/summary.json" | ConvertFrom-Json
-    $e = Get-Content -Raw "$dir/events.json" | ConvertFrom-Json
-    $v = Get-Content -Raw "$dir/states.json" | ConvertFrom-Json
-    if ($m.version -ne 'scripted-v1' -or $m.scenario.agent_mode -ne 'scripted' -or
-        $m.scenario.allow_remote -ne $false -or $m.last_step -ne ($n-1) -or
-        $s.status -ne 'complete' -or $s.steps -ne $n -or
-        $e.Count -ne $n -or $v.Count -ne $n -or
-        $e[0].publications[0].sender -ne 'A' -or $e[1].slots[2][2] -ne 'skipped' -or
-        $v[2].states.D.seen -ne 1) { throw "Incomplete demo: $dir" }
-    $senders = 'A','B','D','E,F'
-    for ($i = 0; $i -lt $n; $i++) {
-        if ($e[$i].step -ne $i -or $v[$i].step -ne $i -or
-            ($e[$i].publications.sender -join ',') -cne $senders[$i]) {
-            throw "Unexpected step or publications at $i"
-        }
-        foreach ($p in $e[$i].publications) {
-            if ($i -gt 0 -and $p.parent_message_id -cne $e[$i-1].publications[0].message_id) {
-                throw "Wrong parent at $i"
-            }
-        }
-    }
-    if ($n -eq 4) {
-        foreach ($a in 'E','F') {
-            if ($v[3].states.$a.seen -ne 1 -or $v[3].revisions.$a -ne 1) {
-                throw "Wrong final state or revision for $a"
-            }
-        }
-    }
+    @'
+import json
+import sys
+from pathlib import Path
+
+folder, n = Path(sys.argv[1]), int(sys.argv[2])
+
+def read(name):
+    return json.loads((folder / (name + ".json")).read_text(encoding="utf-8"))
+
+def check(actual, expected, field):
+    if json.dumps(actual, sort_keys=True) != json.dumps(expected, sort_keys=True):
+        raise SystemExit(f"{folder}: unexpected {field}")
+
+if n not in (3, 4):
+    raise SystemExit("Expected 3 or 4 steps")
+m = read("manifest")
+scenario = json.loads(Path("examples/six.json").read_text(encoding="utf-8"))
+scenario["horizon"] = n
+check(m["scenario"], scenario, "scenario")
+check(m["version"], "scripted-v1", "version")
+check(m["last_step"], n - 1, "last_step")
+check(read("summary"), {"status": "complete", "steps": n}, "summary")
+events, states = read("events"), read("states")
+check([len(events), len(states)], [n, n], "lengths")
+
+agents = "ABCDEF"
+revisions = dict.fromkeys(agents, 0)
+arrivals = []
+ids, messages = set(), set()
+for t, (event, state) in enumerate(zip(events, states)):
+    check(event["step"], t, "event step")
+    check(event["arrivals"], arrivals, f"arrivals at {t}")
+    inbox = {d["recipient"]: d for d in arrivals}
+    slots = []
+    for agent in agents:
+        packet, action = [], "empty"
+        if agent in inbox:
+            packet = [inbox[agent]["delivery_id"]]
+            action = "skipped" if agent == "C" else "forward"
+            revisions[agent] += int(action == "forward")
+        slots.append([agent, packet, action, revisions[agent]])
+    check(event["slots"], slots, f"slots at {t}")
+    seen = {a: {"seen": int(a == "A" or revisions[a])} for a in agents}
+    check(state, dict(step=t, states=seen, revisions=revisions), f"state at {t}")
+
+    publications = event["publications"]
+    senders = ("A", "B", "D", "EF")[t]
+    check([p["sender"] for p in publications], list(senders), f"senders at {t}")
+    for p in publications:
+        a, mid = p["sender"], p["message_id"]
+        if not isinstance(mid, str) or not mid or mid in messages:
+            raise SystemExit(f"Invalid message ID at {t}")
+        messages.add(mid)
+        parent = inbox[a]["message"]["message_id"] if t else None
+        check(p, dict(message_id=mid, news_id="news", sender=a, sent_step=t,
+                      parent_message_id=parent, body=dict(text="Open at noon", emotion="neutral")),
+              f"publication by {a}")
+
+    arrivals = event["sent"]
+    targets = ("BC", "D", "EF", "")[t]
+    check([d["recipient"] for d in arrivals], list(targets), f"targets at {t}")
+    for d in arrivals:
+        key = d["delivery_id"]
+        if not isinstance(key, str) or not key or key in ids:
+            raise SystemExit(f"Invalid delivery ID at {t}")
+        ids.add(key)
+        check(d["available_step"], t + 1, f"availability of {key}")
+        check(d["message"], publications[0], f"message of {key}")
+'@ | python -S - $dir $n
+    if ($LASTEXITCODE) { throw "Invalid demo $dir ($LASTEXITCODE)" }
     "$dir scripted $n"
 }
 Test-DemoRun first 3
