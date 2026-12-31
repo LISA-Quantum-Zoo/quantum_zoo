@@ -142,6 +142,7 @@ class Simulation:
         if selector is not None:
             selector.validate(tuple(states), deepcopy(self._plan))
         self._selector = selector
+        self._arrivals_by_key = {}
         self._decisions = {}
         self.timings = []  # Physical costs never enter the logical trace.
         self._attempts = {}
@@ -195,12 +196,11 @@ class Simulation:
             if i not in self._decisions:
                 slot = slots[i]
 
-                def history(s=slot, end=len(self._view.log)):
-                    for record in self._view.log[:end]:
-                        for d in record["arrivals"]:
-                            key = (d["recipient"], d["message"]["news_id"])
-                            if key == (s.agent, s.news):
-                                yield deepcopy(d)
+                prior = self._arrivals_by_key.get((slot.agent, slot.news), ())
+
+                def history(items=prior, end=len(prior)):
+                    for index in range(end):
+                        yield deepcopy(items[index])
 
                 result = self._selector.decide(
                     agent=slot.agent,
@@ -279,6 +279,11 @@ class Simulation:
         self._future.pop(step, None)
         self._future.setdefault(step + 1, []).extend(outgoing)
         view.log.append(record)
+        # Index committed arrivals only. A rejected step must not leak into a retry.
+        if self._selector is not None:
+            for item in arrivals:
+                key = (item["recipient"], item["message"]["news_id"])
+                self._arrivals_by_key.setdefault(key, []).append(item)
         self._decisions.clear()
         self._attempts.clear()
         self._view = view
