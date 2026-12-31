@@ -1,5 +1,5 @@
 """QZ-37. Synthetic transfer report. Run pytest -qs tests/test_transfer.py
-with #10, #11, #15, #16 and #17 on PYTHONPATH. No service or fitted pilot.
+with #6, #10, #11, #15, #16 and #17 on PYTHONPATH. No service or fitted pilot.
 
 Fixed B packets: prior 0/1/2, threshold .30, skip/call/call. The altered
 third packet is a history difference even if both scores still agree.
@@ -15,6 +15,7 @@ from unittest.mock import Mock
 import pytest
 
 cli = pytest.importorskip("quantum_zoo.cli")
+contract = pytest.importorskip("quantum_zoo.contracts.message")
 engine = pytest.importorskip("quantum_zoo.engine.step")
 policy = pytest.importorskip("quantum_zoo.engine.policy")
 features = pytest.importorskip("quantum_zoo.experiments.pps.features")
@@ -45,7 +46,7 @@ def delivery(node, sender, step):
         sender=sender,
         sent_step=step - 1,
         message_id=f"m{sender}{step}",
-        parent_message_id=None,
+        parent_message_id=None if sender == "A" else "mA1",
         body=dict(text="News", emotion="neutral"),
     )
     return dict(
@@ -79,6 +80,17 @@ def test_fixed(extra):
     choose = selector(kinds)
     choose.predict = Mock(wraps=choose.predict)
     changed = [delivery("B", "E", 3)] if extra else []
+    # Validate the upstream trace too. Only B is replayed in the fixed probe.
+    upstream = [delivery(a, "A", 1) for a in ("CDE" if extra else "CD")]
+    trace = upstream + inputs + changed
+    items = contract.unique_deliveries(
+        contract.DeliveryRecord(version="0.1", run_id="demo", delivery=d) for d in trace
+    )
+    assert len(items) == len(trace)
+    for item in items:
+        msg = item.message
+        if msg.sender != "A":
+            contract.check_forward(msg, [d for d in items if d.recipient == msg.sender])
     view, calls = simulate(kinds, {}, inputs + changed, choose)
     pilot = features.Predictor.loads(MODEL)
     assert calls == [(2, "B"), (3, "B")]
@@ -99,6 +111,9 @@ def test_fixed(extra):
                 changed[0]["delivery_id"],
             ]
             print(t, "different history", row["delivery_ids"])
+            assert choose.predict.call_args_list[t - 1].args == (
+                features.Features(2, 2, 2),
+            )
             continue
         common += 1
         vector = features.Features(t - 1, 1, 1)
