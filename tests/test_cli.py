@@ -72,6 +72,7 @@ def test_run_twice(tmp_path):
     folder = Path(first.stdout.strip())
     original = {p.name: p.read_bytes() for p in folder.iterdir()}
     assert read(folder / "manifest.json")["scenario"] == read(SIX)
+    assert read(folder / "manifest.json")["last_step"] == 2
     events = read(folder / "events.json")
     assert events[0]["publications"][0]["sender"] == "A"
     assert events[1]["slots"][2][2] == "skipped"
@@ -101,3 +102,64 @@ def test_interruption(tmp_path, monkeypatch):
         "steps": 1,
     }
     assert len(read(folder / "events.json")) == 1
+
+
+@pytest.mark.parametrize("target", ["events", "states", "summary"])
+def test_save_failure(tmp_path, monkeypatch, target):
+    pytest.importorskip("quantum_zoo.engine.step")
+    original = cli.save
+
+    def fail(folder, name, value):
+        if name == target and (name != "summary" or value["status"] == "complete"):
+            raise OSError("disk full")
+        original(folder, name, value)
+
+    monkeypatch.setattr(cli, "save", fail)
+    out = tmp_path / "failed"
+    assert cli.main(["run", "--scenario", str(SIX), "--output", str(out)]) == 1
+    summary = read(out / "summary.json")
+    assert summary == dict(
+        status="incomplete", steps=3, reason="OSError", artifact=target
+    )
+    for name in {"events", "states"} - {target}:
+        assert len(read(out / f"{name}.json")) == 3
+
+
+def test_first_failure_survives_cleanup(tmp_path, monkeypatch):
+    pytest.importorskip("quantum_zoo.engine.step")
+    attempted = []
+
+    def fail(folder, name, value):
+        attempted.append(name)
+        if len(attempted) > 2:
+            raise OSError(name)
+
+    monkeypatch.setattr(cli, "save", fail)
+    with pytest.raises(OSError, match="^events$"):
+        cli.run(read(SIX), tmp_path / "broken")
+    assert attempted[-3:] == ["events", "states", "summary"]
+
+
+@pytest.mark.parametrize("missing", ["quantum_zoo.engine", "quantum_zoo.engine.step"])
+def test_missing_engine(tmp_path, monkeypatch, missing, capsys):
+    monkeypatch.delitem(sys.modules, "quantum_zoo.engine.step", raising=False)
+    monkeypatch.setitem(sys.modules, missing, None)
+    out = tmp_path / "missing"
+    assert cli.main(["run", "--scenario", str(SIX), "--output", str(out)]) == 1
+    assert "QZ-28" in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_internal_import_failure(tmp_path, monkeypatch):
+    import builtins
+
+    original = builtins.__import__
+
+    def broken(name, *args, **kwargs):
+        if name == "quantum_zoo.engine.step":
+            raise ModuleNotFoundError("internal dependency", name="other")
+        return original(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", broken)
+    with pytest.raises(ModuleNotFoundError, match="internal dependency"):
+        cli.run(read(SIX), tmp_path / "unused")
