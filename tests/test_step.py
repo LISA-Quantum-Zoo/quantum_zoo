@@ -408,3 +408,34 @@ def test_cancel_coordinator_before_parallel_dispatch(monkeypatch):
             assert sorted(calls) == [("B", 1), ("C", 1)]
 
     asyncio.run(run())
+
+
+def test_history_is_scoped_frozen_and_isolated_after_skip():
+    readers = []
+
+    class Selector:
+        def validate(self, agents, plan):
+            pass
+
+        def decide(self, *, history, **kwargs):
+            readers.append(history)
+            return {"action": "skip"}
+
+    other = external("B", 2)
+    other["message"]["news_id"] = "other"
+    latest = external("B", 3)
+    latest["message"].update(parent_message_id="m1", sender="D")
+    sim = Simulation(
+        "run",
+        {"B": {}, "C": {}},
+        {},
+        [external("B"), external("C"), other, latest],
+        {t: [Slot("B", "n", t)] for t in (1, 3)},
+        selector=Selector(),
+    )
+    view = asyncio.run(sim.advance(4, None))
+    assert list(readers[0]()) == []
+    assert list(readers[1]()) == [external("B")]
+    next(readers[1]())["message"]["body"]["text"] = "changed"
+    assert list(readers[1]()) == [external("B")]
+    assert sim.snapshot() == view
