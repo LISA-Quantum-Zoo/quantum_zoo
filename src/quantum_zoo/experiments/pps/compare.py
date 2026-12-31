@@ -146,6 +146,8 @@ def _summary(rows, total, plan, blocked):
 
 def compare(plan, rows):
     """Consume one paired manifest. Eligibility is local to the reported subset."""
+    if type(plan.get("systematic_failure")) is not bool:
+        raise ValueError("systematic_failure must be a boolean")
     if not rows or not plan["topology_id"] or plan["horizon"] < 0:
         raise ValueError("missing series")
     if not 0 < plan["alpha"] < 1 or not 0 <= plan["target"] <= 1:
@@ -165,6 +167,8 @@ def compare(plan, rows):
     valid, matched, seen, audit = {}, {}, set(), []
     complete = set()
     for row in rows:
+        if type(row.get("completed")) is not bool:
+            raise ValueError("completed must be a boolean")
         key = (row["base"], row["condition"], row["repeat"])
         if key in seen:
             raise ValueError("duplicate planned triple")
