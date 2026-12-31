@@ -13,7 +13,7 @@ The internal request is not the wire API. Adapters own profile and budget data.
 
 import asyncio
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 
 @dataclass(frozen=True)
@@ -114,7 +114,7 @@ def _validate(req, reply):
 
 
 class Simulation:
-    def __init__(self, run_id, states, neighbors, deliveries, plan):
+    def __init__(self, run_id, states, neighbors, deliveries, plan, *, selector=None):
         self._run = run_id
         self._plan = deepcopy(plan)
         self._neighbors = {a: tuple(neighbors.get(a, ())) for a in states}
@@ -137,6 +137,11 @@ class Simulation:
                 continue
             unique[key] = item
             self._future.setdefault(step, []).append(item)
+        if selector is not None:
+            selector.validate(tuple(states), deepcopy(self._plan))
+        self._selector = selector
+        self._decisions = {}
+        self.timings = []  # Physical costs never enter the logical trace.
         self._attempts = {}
         self._view = Snapshot(deepcopy(states), dict.fromkeys(states, 0))
         self._busy = False
@@ -179,6 +184,52 @@ class Simulation:
         finally:
             self._busy = False
 
+    def _select(self, slots, requests):
+        # The same logical slot can be dispatched again after a rollback.
+        selected = list(slots)
+        for i, req in enumerate(requests):
+            if not req["inbox"]:
+                continue
+            if i not in self._decisions:
+                slot = slots[i]
+
+                def history(s=slot, end=len(self._view.log)):
+                    for record in self._view.log[:end]:
+                        for d in record["arrivals"]:
+                            key = (d["recipient"], d["message"]["news_id"])
+                            if key == (s.agent, s.news):
+                                yield deepcopy(d)
+
+                result = self._selector.decide(
+                    agent=slot.agent,
+                    step=req["step"],
+                    inbox=deepcopy(req["inbox"]),
+                    history=history,
+                )
+                if result is None:
+                    continue
+                decision = dict(result)
+                if decision["action"] not in ("call", "skip"):
+                    raise ValueError("invalid selection")
+                decision.update(
+                    run_id=self._run,
+                    step=req["step"],
+                    activation_id=req["activation_id"],
+                    agent_id=slot.agent,
+                    delivery_ids=[d["delivery_id"] for d in req["inbox"]],
+                )
+                self.timings.append(
+                    dict(
+                        activation_id=req["activation_id"],
+                        feature_ns=decision.pop("feature_ns", None),
+                        selection_ns=decision.pop("selection_ns", None),
+                    )
+                )
+                self._decisions[i] = decision
+            if self._decisions[i]["action"] == "skip":
+                selected[i] = replace(slots[i], skip=True)
+        return selected
+
     async def _tick(self, react, parallel):
         current = self._view
         step = current.step
@@ -187,6 +238,8 @@ class Simulation:
         arrivals = self._future.get(step, [])
         view.pending = current.pending + arrivals
         requests = _prepare(view, slots, self._run)
+        if self._selector is not None:
+            slots = self._select(slots, requests)
         replies = await _execute(requests, slots, react, parallel, self._attempts)
         if asyncio.current_task().cancelling():
             raise asyncio.CancelledError
@@ -216,11 +269,14 @@ class Simulation:
         view.pending = [d for d in view.pending if d["delivery_id"] not in consumed]
         record = dict(step=step, arrivals=arrivals, slots=events, sent=outgoing)
         record["publications"] = publications
+        if self._decisions:
+            record["decisions"] = list(self._decisions.values())
         view.log = current.log
         view.step += 1
         # One synchronous commit. No worker ever receives a reference to the view.
         self._future.pop(step, None)
         self._future.setdefault(step + 1, []).extend(outgoing)
         view.log.append(record)
+        self._decisions.clear()
         self._attempts.clear()
         self._view = view
