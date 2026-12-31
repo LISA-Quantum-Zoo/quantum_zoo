@@ -25,7 +25,7 @@ PLAN = dict(
     systematic_failure=False,
     limits={"D": 0.2, "loss_pp": 5, "delay": 1},
     alpha=0.05,
-    draws=1000,
+    draws=2000,
     family=4,
     seed=123,
 )
@@ -37,9 +37,9 @@ def case(base, loss=1, repeat=1, condition="a"):
         condition=condition,
         repeat=repeat,
         completed=True,
-        full=dict(reach=[0, 0.5, 0.6, 1], calls=100),
-        threshold=dict(reach=[0, 0.4, 0.6, 1 - loss / 100], calls=70),
-        random=dict(reach=[0, 0.3, 0.6, 1], calls=71),
+        full=dict(reach=[0, 0.3, 0.5, 1], calls=100),
+        threshold=dict(reach=[0, 0.3, 0.4, 1 - loss / 100], calls=70),
+        random=dict(reach=[0, 0.3, 0.3, 1], calls=71),
     )
 
 
@@ -66,7 +66,7 @@ def test_hierarchy_and_bootstrap_multiplicity():
 
 def test_selection_can_reverse_sign_and_costs_use_their_own_support():
     rows = [case(i) for i in range(3)]
-    rows[-1]["threshold"] = dict(reach=[0] * 4, calls=20)
+    rows[-1]["threshold"] = dict(reach=[0, 0.3, 0.3, 0.3], calls=20)
     report = compare(PLAN, rows)
     assert report["main"]["stats"]["delta"]["mean"] > 0
     assert report["conditional"]["stats"]["delta"]["mean"] < 0
@@ -150,3 +150,52 @@ def test_retention_gate_is_subset_specific():
     assert report["main"]["stats"]["delta"]["interval"] is not None
     assert report["conditional"]["retained"] == 2 / 3
     assert report["conditional"]["stats"]["delta"]["interval"] is None
+
+
+def test_zero_net_saving_is_not_eligible():
+    rows = [case(i) for i in range(3)]
+    for row, n in zip(rows, [90, 80, 130], strict=True):
+        row["threshold"]["calls"] = n
+    main = compare(PLAN, rows)["main"]
+    assert main["stats"]["threshold_saving"]["mean"] == 0
+    assert not main["checks"]["threshold"]["eligible"]
+
+
+def test_one_bootstrap_draw_cannot_confirm_fidelity():
+    rows = [case(1, 1), case(2, 20)]
+    report = compare(PLAN | dict(draws=1, seed=11), rows)
+    for group in ("main", "conditional"):
+        loss = report[group]["stats"]["threshold_loss_pp"]
+        assert loss["mean"] == pytest.approx(10.5)
+        assert loss["interval"] is None
+        check = report[group]["checks"]["threshold"]
+        assert check["tests"]["loss_pp"] == "insufficient"
+        assert not check["eligible"]
+
+
+def test_bootstrap_tail_resolution():
+    rows = [case(1), case(2)]
+    for alpha, family, required in [(0.05, 4, 1600), (0.1, 2, 400)]:
+        plan = PLAN | dict(alpha=alpha, family=family)
+        for n in (required - 1, required):
+            report = compare(plan | dict(draws=n), rows)
+            assert report["min_draws"] == required
+            assert report["main"]["checks"]["threshold"]["eligible"] == (n == required)
+
+
+def test_extra_plan_metadata_is_incompatible_in_both_directions():
+    rows = [case(1), case(2)]
+    a = compare(PLAN, rows)
+    b = compare(PLAN | dict(topology_id="mesh", predictor_version="v1"), rows)
+    for left, right in [(a, b), (b, a)]:
+        with pytest.raises(ValueError, match="incompatible plans"):
+            topology_delta(left, right)
+
+
+def test_partial_cost_audit_preserves_common_support():
+    row = case(1)
+    row["random"]["calls"] = None
+    report = compare(PLAN, [row, case(2)])
+    assert report["audit"][0]["calls"] == dict(full=100, threshold=70, random=None)
+    for mode in ("full", "threshold", "random"):
+        assert report["main"]["stats"][mode]["n"] == 1
