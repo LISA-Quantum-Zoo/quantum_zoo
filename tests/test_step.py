@@ -91,7 +91,11 @@ async def trace(order):
         packet = ["loop.s1.1.0", "loop.s1.0.0"]
         assert result.log[2]["slots"] == [("D", packet, "silent", 1)]
         assert result.revisions == {"B": 1, "C": 1, "D": 1}
-        assert result.states == {"B": {"seed": 42}, "C": {"seed": 13}, "D": {"seed": 10}}
+        assert result.states == {
+            "B": {"seed": 42},
+            "C": {"seed": 13},
+            "D": {"seed": 10},
+        }
         print(order, result.log, result.revisions)
         return result
 
@@ -215,3 +219,36 @@ def test_unexpected_exception_joins_sibling():
             assert stopped.is_set() and sim.snapshot() == before
 
     asyncio.run(run())
+
+
+def test_other_news_waits_and_serial_calls_follow_the_plan():
+    extra = external("B", 2)
+    extra["message"]["news_id"] = "other"
+    plan = {
+        2: [Slot("C", "n", 1), Slot("B", "n", 2)],
+        3: [Slot("B", "other", 3)],
+    }
+    sim = simulation(plan, [external("B"), extra, external("C")])
+    calls = []
+
+    async def react(req):
+        calls.append(
+            (req["agent_id"], req["inbox"][0]["delivery_id"], req["state_rev"])
+        )
+        assert len(req["inbox"]) == 1
+        return proposal(req, "silent")
+
+    result = asyncio.run(sim.advance(4, react))
+    assert calls == [("C", "dC.1", 0), ("B", "dB.1", 0), ("B", "dB.2", 1)]
+    assert result.revisions["B"] == 2 and not result.pending
+
+
+def test_parent_must_belong_to_reserved_packet():
+    sim = simulation()
+
+    async def react(req):
+        return proposal(req) | {"parent_message_id": "foreign"}
+
+    with pytest.raises(ValueError, match="parent"):
+        asyncio.run(sim.advance(2, react))
+    assert sim.snapshot().step == 1 and not sim.snapshot().pending
