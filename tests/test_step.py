@@ -1,0 +1,217 @@
+"""QZ-28. Reproduce both traces with python -m pytest -s tests/test_step.py."""
+
+import asyncio
+
+import pytest
+
+from quantum_zoo.engine.step import Simulation, Slot
+
+BODY = {"text": "News", "emotion": "neutral"}
+
+
+def external(node, step=1):
+    return dict(
+        delivery_id=f"d{node}.{step}",
+        recipient=node,
+        available_step=step,
+        message=dict(
+            message_id=f"m{step}",
+            news_id="n",
+            parent_message_id=None,
+            sender="A",
+            sent_step=step - 1,
+            body=BODY.copy(),
+        ),
+    )
+
+
+def simulation(plan=None, deliveries=None):
+    return Simulation(
+        "run",
+        {a: {"old": []} for a in "BCD"},
+        {"B": ["D"], "C": ["D"]},
+        [external("B"), external("C")] if deliveries is None else deliveries,
+        {
+            1: [Slot("C", "n", 13), Slot("B", "n", 42), Slot("D", "n", 9)],
+            2: [Slot("D", "n", 10)],
+        }
+        if plan is None
+        else plan,
+    )
+
+
+def proposal(req, outcome="forward"):
+    keys = ("version", "run_id", "activation_id", "agent_id", "attempt", "state_rev")
+    reply = {k: req[k] for k in keys}
+    reply["outcome"] = outcome
+    if outcome != "error":
+        reply["next_state"] = {"seed": req["seed"]}
+    if outcome == "forward":
+        reply["parent_message_id"] = req["inbox"][0]["message"]["message_id"]
+        reply["body"] = BODY.copy()
+    return reply
+
+
+async def trace(order):
+    sim = simulation()
+    started = {a: asyncio.Event() for a in order}
+    release = {a: asyncio.Event() for a in order}
+    finished = {a: asyncio.Event() for a in order}
+    completed = []
+
+    async def react(req):
+        agent = req["agent_id"]
+        if agent == "D":
+            assert req["step"] == 2
+            return proposal(req, "silent")
+        started[agent].set()
+        await release[agent].wait()
+        completed.append(agent)
+        finished[agent].set()
+        return proposal(req)
+
+    async with asyncio.timeout(5):
+        before = await sim.advance(1, react)
+        task = asyncio.create_task(sim.advance(1, react, parallel=True))
+        for signal in started.values():
+            await signal.wait()
+        for agent in order:
+            assert sim.snapshot() == before
+            release[agent].set()
+            await finished[agent].wait()
+        boundary = await task
+        assert completed == list(order)
+        assert boundary.log[1]["slots"][-1] == ("D", [], "empty", 0)
+        assert not boundary.pending
+        sent = boundary.log[1]["sent"]
+        assert [d["message"]["sender"] for d in sent] == ["C", "B"]
+        assert all(d["message"]["parent_message_id"] == "m1" for d in sent)
+        assert all(d["recipient"] == "D" and d["available_step"] == 2 for d in sent)
+        result = await sim.advance(1, react)
+        packet = ["loop.s1.1.0", "loop.s1.0.0"]
+        assert result.log[2]["slots"] == [("D", packet, "silent", 1)]
+        assert result.revisions == {"B": 1, "C": 1, "D": 1}
+        assert result.states == {"B": {"seed": 42}, "C": {"seed": 13}, "D": {"seed": 10}}
+        print(order, result.log, result.revisions)
+        return result
+
+
+def test_completion_order_is_not_logical_order():
+    assert asyncio.run(trace("BC")) == asyncio.run(trace("CB"))
+
+
+def test_zero_idle_future_source_and_limit():
+    sim = simulation({4: [Slot("B", "n", 1)]}, [external("B", 3)] * 2)
+    initial = sim.snapshot()
+
+    async def react(req):
+        assert len(req["inbox"]) == 1
+        return proposal(req)
+
+    assert asyncio.run(sim.advance(0, react)) == initial
+    idle = asyncio.run(sim.advance(4, react))
+    assert idle.pending == [external("B", 3)]
+    assert not any(row["arrivals"] for row in idle.log[:3])
+    limit = asyncio.run(sim.advance(1, react))
+    assert limit.step == 5 and not limit.pending
+    assert limit.log[4]["sent"][0]["available_step"] == 5
+    assert asyncio.run(sim.advance(1, react)).pending == limit.log[4]["sent"]
+
+
+def test_expected_failure_and_skip_close_inputs_without_mutation():
+    sim = simulation({1: [Slot("C", "n", 1, skip=True), Slot("B", "n", 2)]})
+
+    async def react(req):
+        assert req["agent_id"] == "B"
+        req["state"]["old"].append(5)
+        req["inbox"][0]["message"]["body"].clear()
+        return proposal(req, "error")
+
+    result = asyncio.run(sim.advance(2, react))
+    assert result.states == simulation().snapshot().states
+    assert result.log[1]["arrivals"][0] == external("B")
+    assert [s[2] for s in result.log[1]["slots"]] == ["skipped", "failed"]
+    assert not result.pending and not result.log[1]["sent"]
+
+
+def test_duplicate_slot_before_any_call():
+    sim = simulation({1: [Slot("B", "n", 1)] * 2})
+    with pytest.raises(ValueError, match="duplicate"):
+        asyncio.run(sim.advance(2, None))
+    assert sim.snapshot().step == 1
+
+
+@pytest.mark.parametrize(
+    "field", ["version", "run_id", "activation_id", "attempt", "agent_id", "state_rev"]
+)
+def test_bad_second_proposal_rolls_back_whole_tick(field):
+    sim = simulation()
+
+    async def react(req):
+        reply = proposal(req)
+        if req["agent_id"] == "B":
+            reply[field] = 999
+        return reply
+
+    before = asyncio.run(sim.advance(1, react))
+    with pytest.raises(ValueError, match=field):
+        asyncio.run(sim.advance(1, react))
+    assert sim.snapshot() == before
+
+
+def test_cancel_and_late_return_cannot_commit():
+    async def run():
+        sim = simulation()
+        started, late, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def react(req):
+            if req["agent_id"] == "B":
+                started.set()
+                try:
+                    await release.wait()
+                except asyncio.CancelledError:
+                    late.set()
+                    await release.wait()  # Simulate an uncooperative client.
+            return proposal(req)
+
+        async with asyncio.timeout(5):
+            before = await sim.advance(1, react)
+            task = asyncio.create_task(sim.advance(1, react, parallel=True))
+            await started.wait()
+            with pytest.raises(RuntimeError, match="already advancing"):
+                await sim.advance(1, react)
+            task.cancel()
+            await late.wait()
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert sim.snapshot() == before
+            resumed = await sim.advance(1, react)
+            assert len(resumed.log[1]["sent"]) == 2
+
+    asyncio.run(run())
+
+
+def test_unexpected_exception_joins_sibling():
+    async def run():
+        sim = simulation()
+        ready, stopped = asyncio.Event(), asyncio.Event()
+
+        async def react(req):
+            if req["agent_id"] == "B":
+                await ready.wait()
+                raise RuntimeError("worker failed")
+            ready.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                stopped.set()
+
+        async with asyncio.timeout(5):
+            before = await sim.advance(1, react)
+            with pytest.raises(ExceptionGroup) as error:
+                await sim.advance(1, react, parallel=True)
+            assert isinstance(error.value.exceptions[0], RuntimeError)
+            assert stopped.is_set() and sim.snapshot() == before
+
+    asyncio.run(run())
