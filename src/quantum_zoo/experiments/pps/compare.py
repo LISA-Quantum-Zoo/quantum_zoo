@@ -18,7 +18,7 @@ import json
 import sys
 from collections import defaultdict
 from fractions import Fraction
-from math import isclose
+from math import ceil, isclose
 from statistics import mean
 
 import numpy as np
@@ -51,7 +51,7 @@ def _measure(row, plan):
             reason = "zero_reference"
         else:
             a, b = [Fraction(calls[0] - n, calls[0]) for n in calls[1:]]
-            metrics.update(threshold_saving=float(a), random_saving=float(b))
+            metrics.update(threshold_saving=a, random_saving=b)
             target = Fraction(str(plan["target"]))
             distance = max(abs(a - target), abs(b - target))
             if 100 * distance > Fraction(str(plan["band_pp"])):
@@ -75,16 +75,29 @@ def _blocks(values):
     return {b: mean(map(mean, g.values())) for b, g in sorted(grouped.items())}
 
 
+def _min_draws(plan):
+    # Provisional numerical floor: ten expected draws per adjusted tail.
+    # This does not guarantee interval coverage. Freeze pilot settings in QZ-62.
+    return ceil(20 * plan["family"] / Fraction(str(plan["alpha"])))
+
+
 def _estimate(values, total, plan, blocked):
     blocks = _blocks(values)
     point = mean(blocks.values()) if blocks else None
     result = dict(n=len(values), bases=blocks, mean=point, interval=None)
+    if isinstance(point, Fraction):
+        # Preserve the exact sign through every averaging stage.
+        result["positive"] = point > 0
+        result["mean"] = float(point)
+        result["bases"] = {b: float(v) for b, v in blocks.items()}
+    if plan["draws"] < _min_draws(plan):
+        return result
     if blocked or len(blocks) < plan["min_bases"]:
         return result
     if len(values) / total < plan["min_retained"]:
         return result
     rng = np.random.default_rng(plan["seed"])
-    sample = list(blocks.values())
+    sample = list(result["bases"].values())
     draws = rng.choice(sample, size=(plan["draws"], len(sample))).mean(axis=1)
     tail = plan["alpha"] / (2 * plan["family"])
     result["interval"] = np.quantile(draws, [tail, 1 - tail]).tolist()
@@ -123,7 +136,7 @@ def _summary(rows, total, plan, blocked):
         savings = stats[mode + "_saving"]
         passed = all(v == "within" for v in tests.values())
         known = savings["n"] == len(rows) and savings["interval"] is not None
-        eligible = passed and known and savings["mean"] > 0
+        eligible = passed and known and savings["positive"]
         checks[mode] = dict(tests=tests, eligible=eligible)
     bases = len(stats["delta"]["bases"])
     return dict(
@@ -166,15 +179,23 @@ def compare(plan, rows):
         if reason is None:
             matched[key] = metrics
         times = {m: _half(row[m]["reach"]) for m in MODES}
+        recorded = {
+            k: float(v) if isinstance(v, Fraction) else v for k, v in metrics.items()
+        }
         audit.append(
             dict(
-                key=key, excluded_from_matched=reason, metrics=metrics, half_step=times
+                key=key,
+                excluded_from_matched=reason,
+                calls={m: row[m]["calls"] for m in MODES},
+                metrics=recorded,
+                half_step=times,
             )
         )
     failure = (len(rows) - len(valid)) / len(rows)
     blocked = plan["systematic_failure"] or failure > plan["max_failure"]
     return dict(
         plan=plan,
+        min_draws=_min_draws(plan),
         planned=len(rows),
         planned_bases=len({k[0] for k in seen}),
         completed=len(complete),
@@ -191,9 +212,9 @@ def topology_delta(left, right, *, conditional=False):
     plan = left["plan"]
     if plan["topology_id"] == right["plan"]["topology_id"]:
         raise ValueError("expected distinct topologies")
-    for k in plan.keys() - {"topology_id"}:
-        if plan[k] != right["plan"][k]:
-            raise ValueError("incompatible plans")
+    # Only the topology identifier may differ, including for future metadata.
+    if (plan | {"topology_id": None}) != (right["plan"] | {"topology_id": None}):
+        raise ValueError("incompatible plans")
 
     def index(report):
         return {tuple(r["key"]): r for r in report["audit"]}
