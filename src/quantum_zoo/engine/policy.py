@@ -5,6 +5,14 @@ use from_registry with the exact reachable pair and the saved QZ-57 predictor.
 Agent kinds come from the scenario, independently of profiles. A threshold
 run requires explicit coverage of all LLM agents by the predictor. Random
 runs use recorded draws keyed by (step, agent), never the generation seed.
+
+QZ-22 must bind predictor_version to the exact serialized artifact (e.g. a
+content digest in the run manifest). The registry checks only the version
+label. Do not use that check alone to establish model identity.
+feature_ns is part of selection_ns. Sum only selection_ns for total cost.
+Replace the history scan with per-recipient/news closed delivery counts
+after verifying parity with before_call. Once #10, #11 and #15 land, make
+the integration imports mandatory in CI.
 """
 
 from math import isfinite
