@@ -371,3 +371,40 @@ def test_selection_survives_rollback_without_repeated_scoring():
     assert scores == ["C"] and len(sim.timings) == 1
     (decision,) = result.log[1]["decisions"]
     assert decision["action"] == "call" and "selection_ns" not in decision
+
+
+def test_cancel_coordinator_before_parallel_dispatch(monkeypatch):
+    async def run():
+        sim = simulation()
+        calls, children = [], []
+        create = asyncio.TaskGroup.create_task
+
+        async def react(req):
+            calls.append((req["agent_id"], req["attempt"]))
+            return proposal(req)
+
+        def cancel_before_start():
+            assert len(children) == 2 and not calls
+            coordinator.cancel()
+
+        def schedule(group, coro, **kwargs):
+            # Queue cancellation ahead of both workers, after synchronous setup.
+            if not children:
+                asyncio.get_running_loop().call_soon(cancel_before_start)
+            child = create(group, coro, **kwargs)
+            children.append(child)
+            return child
+
+        async with asyncio.timeout(5):
+            before = await sim.advance(1, react)
+            with monkeypatch.context() as patch:
+                patch.setattr(asyncio.TaskGroup, "create_task", schedule)
+                coordinator = asyncio.create_task(sim.advance(1, react, parallel=True))
+                with pytest.raises(asyncio.CancelledError):
+                    await coordinator
+            assert not calls and all(child.done() for child in children)
+            assert sim.snapshot() == before
+            await sim.advance(1, react, parallel=True)
+            assert sorted(calls) == [("B", 1), ("C", 1)]
+
+    asyncio.run(run())
