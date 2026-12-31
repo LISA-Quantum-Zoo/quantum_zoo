@@ -252,3 +252,87 @@ def test_parent_must_belong_to_reserved_packet():
     with pytest.raises(ValueError, match="parent"):
         asyncio.run(sim.advance(2, react))
     assert sim.snapshot().step == 1 and not sim.snapshot().pending
+
+
+def test_serial_cancel_stops_dispatch_and_counts_only_started_calls():
+    async def run():
+        sim = simulation()
+        started = asyncio.Event()
+        calls = []
+
+        async def react(req):
+            calls.append((req["agent_id"], req["attempt"]))
+            if len(calls) == 1:
+                started.set()
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    return proposal(req)
+            return proposal(req)
+
+        async with asyncio.timeout(5):
+            before = await sim.advance(1, react)
+            task = asyncio.create_task(sim.advance(1, react))
+            await started.wait()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert sim.snapshot() == before
+            assert calls == [("C", 1)]
+            await sim.advance(1, react)
+            assert calls == [("C", 1), ("C", 2), ("B", 1)]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("parallel", [False, True])
+def test_replay_after_cancellation_cannot_commit_old_reply(parallel):
+    async def run():
+        sim = simulation({1: [Slot("C", "n", 13)]})
+        ready = asyncio.Event()
+        requests, cached = [], []
+
+        async def react(req):
+            requests.append(req)
+            if len(requests) == 1:
+                cached.append(proposal(req) | {"next_state": {"late": True}})
+                ready.set()
+                await asyncio.Event().wait()
+            if len(requests) == 2:
+                return cached[0]
+            return proposal(req)
+
+        async with asyncio.timeout(5):
+            before = await sim.advance(1, react)
+            task = asyncio.create_task(sim.advance(1, react, parallel=parallel))
+            await ready.wait()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            with pytest.raises(ValueError, match="attempt"):
+                await sim.advance(1, react, parallel=parallel)
+            assert sim.snapshot() == before
+            result = await sim.advance(1, react, parallel=parallel)
+            assert [r["attempt"] for r in requests] == [1, 2, 3]
+            assert all(r | {"attempt": 1} == requests[0] for r in requests)
+            assert result.states["C"] == {"seed": 13}
+            assert result.revisions["C"] == 1
+            assert len(result.log[1]["sent"]) == 1
+
+    asyncio.run(run())
+
+
+def test_sink_publication_and_snapshot_isolation():
+    sim = simulation({1: [Slot("D", "n", 9)]}, [external("D")])
+
+    async def react(req):
+        return proposal(req)
+
+    result = asyncio.run(sim.advance(2, react))
+    assert result.log[1]["sent"] == []
+    (message,) = result.log[1]["publications"]
+    assert message["message_id"] == "loop.s1.0"
+    assert message["parent_message_id"] == "m1"
+    assert message["body"] == BODY
+    result.log.clear()
+    assert len(sim.snapshot().log) == 2
