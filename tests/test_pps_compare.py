@@ -71,6 +71,7 @@ def test_selection_can_reverse_sign_and_costs_use_their_own_support():
     assert report["main"]["stats"]["delta"]["mean"] > 0
     assert report["conditional"]["stats"]["delta"]["mean"] < 0
     assert report["conditional"]["bases"] == 2
+    assert report["audit"][-1]["half_step"]["threshold"] is None
     assert report["audit"][-1]["excluded_from_matched"] == "outside_band"
     assert report["main"]["stats"]["threshold_delay"]["n"] == 2
     assert not report["main"]["checks"]["threshold"]["eligible"]
@@ -134,3 +135,18 @@ def test_cli():
     payload = json.dumps(data).encode()
     output = subprocess.check_output([sys.executable, path], input=payload)
     assert json.loads(output)["main"]["bases"] == 2
+
+
+@pytest.mark.parametrize("loss, status", [(5, "within"), (5.000001, "exceeded")])
+def test_inclusive_limit_after_percentage_conversion(loss, status):
+    main = compare(PLAN, [case(1, loss), case(2, loss)])["main"]
+    assert main["checks"]["threshold"]["tests"]["loss_pp"] == status
+
+
+def test_retention_gate_is_subset_specific():
+    rows = [case(i) for i in range(3)]
+    rows[0]["threshold"]["calls"] = 69
+    report = compare(PLAN | dict(min_retained=0.8), rows)
+    assert report["main"]["stats"]["delta"]["interval"] is not None
+    assert report["conditional"]["retained"] == 2 / 3
+    assert report["conditional"]["stats"]["delta"]["interval"] is None
