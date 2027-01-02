@@ -40,6 +40,13 @@ def simulation(plan=None, deliveries=None):
     )
 
 
+def test_duplicate_target_rejected_before_dispatch():
+    original = external("B")
+    duplicate = dict(original, delivery_id="new-id")
+    with pytest.raises(ValueError, match="^duplicate_target$"):
+        simulation(deliveries=[original, external("C"), duplicate])
+
+
 def proposal(req, outcome="forward"):
     keys = ("version", "run_id", "activation_id", "agent_id", "attempt", "state_rev")
     reply = {k: req[k] for k in keys}

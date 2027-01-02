@@ -125,6 +125,7 @@ class Simulation:
                 raise ValueError("duplicate or unknown recipient")
         self._future = {}
         unique = {}
+        targets = set()
         for item in deepcopy(deliveries):
             message = item["message"]
             step = item["available_step"]
@@ -137,6 +138,12 @@ class Simulation:
                 if unique[key] != item:
                     raise ValueError("delivery_id conflict")
                 continue
+            # A retry reuses its delivery ID. A new ID cannot repeat a route
+            # for the same publication, even across separate input batches.
+            target = (message["message_id"], item["recipient"])
+            if target in targets:
+                raise ValueError("duplicate_target")
+            targets.add(target)
             unique[key] = item
             self._future.setdefault(step, []).append(item)
         if selector is not None:
