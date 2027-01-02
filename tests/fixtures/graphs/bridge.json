@@ -1,0 +1,16 @@
+{
+  "directed": true,
+  "nodes": ["A", "B", "C", "D"],
+  "edges": [
+    ["A", "B"],
+    ["B", "C"],
+    ["C", "D"]
+  ],
+  "source": "A",
+  "communities": {
+    "A": "left",
+    "B": "left",
+    "C": "right",
+    "D": "right"
+  }
+}
