@@ -1,0 +1,10 @@
+{
+  "directed": true,
+  "nodes": ["A", "B", "C"],
+  "edges": [
+    ["A", "B"],
+    ["B", "C"],
+    ["C", "A"]
+  ],
+  "source": "A"
+}

@@ -1,0 +1,26 @@
+{
+  "chain": {
+    "outgoing": {"A": ["B"], "B": ["C"], "C": []},
+    "reachable": ["B", "C"], "unreachable": [], "deliveries": 2
+  },
+  "diamond": {
+    "outgoing": {"A": ["B", "C"], "B": ["D"], "C": ["D"], "D": [], "E": []},
+    "reachable": ["B", "C", "D"], "unreachable": ["E"], "deliveries": 4
+  },
+  "cycle": {
+    "outgoing": {"A": ["B"], "B": ["C"], "C": ["A"]},
+    "reachable": ["B", "C"], "unreachable": [], "deliveries": 3
+  },
+  "isolate": {
+    "outgoing": {"A": ["B"], "B": [], "C": []},
+    "reachable": ["B"], "unreachable": ["C"], "deliveries": 1
+  },
+  "bridge": {
+    "outgoing": {"A": ["B"], "B": ["C"], "C": ["D"], "D": []},
+    "reachable": ["B", "C", "D"], "unreachable": [], "deliveries": 3
+  },
+  "string_ids": {
+    "outgoing": {"A": ["01"], "01": ["1"], "1": []},
+    "reachable": ["01", "1"], "unreachable": [], "deliveries": 2
+  }
+}
