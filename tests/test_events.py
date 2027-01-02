@@ -306,3 +306,132 @@ def test_full_slot_needs_decision_and_entire_packet(tmp_path):
         with pytest.raises(ValueError, match="incomplete"):
             log.emit("step_closed", snapshot_id=None)
     assert read_run(tmp_path, "run").open_activations == ["a"]
+
+
+FEATURES = dict(prior_deliveries=0, batch_size=1, distinct_senders=1)
+THRESHOLD = dict(features=FEATURES, score=0.2, threshold=0.2, reason="equal_threshold")
+RANDOM = dict(q=0.25, draw=0.25, reason="random_call")
+FORCED = dict(action="skip", reason="forced_skip")
+
+
+@pytest.mark.parametrize(
+    "policy,valid,extra",
+    [
+        ("full", {}, dict(threshold=0.9, q=0.7, draw=0.2)),
+        ("full", {}, dict(draw=0)),
+        ("full", {}, dict(q=0)),
+        ("full", {}, dict(features=FEATURES)),
+        ("full", {}, dict(selection_ns=0)),
+        ("threshold", THRESHOLD, dict(draw=0)),
+        ("threshold", THRESHOLD, dict(q=0)),
+        ("random", RANDOM, dict(threshold=0)),
+        ("random", RANDOM, dict(features=FEATURES)),
+        ("random", RANDOM, dict(score=0)),
+        ("random", RANDOM, dict(feature_ns=0)),
+        ("threshold", FORCED, THRESHOLD | FORCED),
+        ("random", FORCED, RANDOM | FORCED),
+        ("full", FORCED, dict(selection_ns=0)),
+    ],
+)
+def test_incompatible_decision_fields(tmp_path, policy, valid, extra):
+    with Journal(tmp_path, "run", **(CONFIG | dict(policy=policy))) as log:
+        with pytest.raises(ValueError, match="unused decision field"):
+            begin(log, policy, **(valid | extra))
+
+
+@pytest.mark.parametrize("policy", ["full", "threshold", "random"])
+def test_forced_skip_bypasses_selection(tmp_path, policy):
+    with Journal(tmp_path, "run", **(CONFIG | dict(policy=policy, horizon=1))) as log:
+        begin(log, policy, **FORCED)
+        log.emit("committed", activation_id="a", outcome="skipped", state_rev=0)
+        log.emit("step_closed", snapshot_id=None)
+        log.complete(1)
+    run = read_run(tmp_path, "run")
+    run.validate_pilot(last_step=1)
+    assert run.costs("a")["calls"] == 0
+
+
+def test_reader_rejects_mixed_policy_in_complete_file(tmp_path):
+    generate(tmp_path, "run")
+    path = tmp_path / "run" / "events.jsonl"
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    decision = next(row for row in rows if row["kind"] == "decision")
+    decision["data"].update(threshold=0.9, q=0.7, draw=0.2)
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    with pytest.raises(ValueError, match=f"line {decision['seq'] + 1}$"):
+        read_run(tmp_path, "run")
+
+
+def test_pilot_checks_last_included_step_and_completion(tmp_path):
+    generate(tmp_path, "ok")
+    generate(tmp_path, "cut", interrupt=True)
+    run = read_run(tmp_path, "ok")
+    run.validate_pilot(last_step=3)
+    with pytest.raises(ValueError, match="horizon"):
+        run.validate_pilot(last_step=4)
+    with pytest.raises(ValueError, match="incomplete"):
+        read_run(tmp_path, "cut").validate_pilot(last_step=3)
+
+
+@pytest.mark.parametrize("target", ["A", "B"])
+def test_pilot_rejects_decision_after_root_or_forward(tmp_path, target):
+    # Reuse the valid prefix through D's publication. Route D back to A or B.
+    generate(tmp_path, "source")
+    rows = read_run(tmp_path, "source").rows
+    with Journal(tmp_path, "cycle", **(CONFIG | dict(graph_id="cycle"))) as log:
+        for row in rows[1:]:
+            log.emit(row["kind"], **row["data"])
+            if row["kind"] == "published" and row["data"]["sender"] == "D":
+                break
+        route = dict(message_id="mD", delivery_id="back", recipient=target)
+        log.emit("planned", **route, available_step=3)
+        log.emit("step_closed", snapshot_id=None)
+        log.emit("delivered", **route)
+        key = dict(activation_id="late", agent_id=target, news_id="n")
+        log.emit("slot", **key, role="llm")
+        log.emit(
+            "decision",
+            **key,
+            delivery_ids=["back"],
+            policy="full",
+            **FORCED,
+            score=None,
+            threshold=None,
+            q=None,
+            draw=None,
+            features=None,
+            feature_ns=None,
+            selection_ns=None,
+        )
+        log.emit(
+            "committed",
+            activation_id="late",
+            outcome="skipped",
+            state_rev=int(target == "B"),
+        )
+        log.emit("step_closed", snapshot_id=None)
+        log.complete(10)
+    run = read_run(tmp_path, "cycle")
+    assert run.status == "complete"
+    with pytest.raises(ValueError, match="decision after publication"):
+        run.validate_pilot(last_step=3)
+
+
+def test_activation_queries_scan_stream_once(tmp_path):
+    class CountedRows(list):
+        scans = 0
+
+        def __iter__(self):
+            self.scans += 1
+            return super().__iter__()
+
+    generate(tmp_path, "run")
+    run = read_run(tmp_path, "run")
+    run.rows = CountedRows(run.rows)
+    rows = run.select(activation_id="slotB")
+    rows.clear()
+    assert [
+        run.costs(key)["calls"] for key in ("slotB", "slotD", "slotE", "slotB")
+    ] == [2, 1, 0, 2]
+    assert run.select(activation_id="unknown") == []
+    assert run.rows.scans == 1

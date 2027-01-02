@@ -5,6 +5,7 @@ import math
 import re
 from collections import defaultdict
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 
 
@@ -67,6 +68,20 @@ def _settings(data):
 
 ERRORS = ("timeout", "budget", "transport", "invalid_output", "cancelled", "other")
 
+_UNUSED = {
+    "full": (
+        "features",
+        "score",
+        "threshold",
+        "q",
+        "draw",
+        "feature_ns",
+        "selection_ns",
+    ),
+    "threshold": ("q", "draw"),
+    "random": ("features", "score", "threshold", "feature_ns"),
+}
+
 
 def _decision(d, policy):
     _fields(
@@ -74,6 +89,10 @@ def _decision(d, policy):
         "activation_id agent_id news_id delivery_ids features score policy threshold q draw action reason feature_ns selection_ns",
     )
     _check(d["policy"] == policy and d["action"] in ("call", "skip"), "policy/action")
+    # A preset skip bypasses selection regardless of the run's policy.
+    forced = d["reason"] == "forced_skip"
+    for name in _UNUSED["full" if forced else policy]:
+        _check(d[name] is None, f"unused decision field: {name}")
     for name in ("score", "threshold", "q", "draw"):
         _check(d[name] is None or _prob(d[name]), name)
     features = d["features"]
@@ -84,13 +103,10 @@ def _decision(d, policy):
         _check(d[name] is None or _nat(d[name]), name)
     if d["feature_ns"] is not None and d["selection_ns"] is not None:
         _check(d["feature_ns"] <= d["selection_ns"], "feature_ns")
-    if d["reason"] == "forced_skip" or policy == "full":
-        expected = (
-            ("skip", "forced_skip")
-            if d["reason"] == "forced_skip"
-            else ("call", "full")
-        )
-        _check(d["score"] is None, "unexpected prediction")
+    if forced:
+        expected = ("skip", "forced_skip")
+    elif policy == "full":
+        expected = ("call", "full")
     elif policy == "threshold":
         score, threshold = d["score"], d["threshold"]
         _check(
@@ -105,7 +121,7 @@ def _decision(d, policy):
             expected = ("skip", "below_threshold")
     else:
         _check(
-            _prob(d["q"]) and _prob(d["draw"]) and d["draw"] < 1 and d["score"] is None,
+            _prob(d["q"]) and _prob(d["draw"]) and d["draw"] < 1,
             "random",
         )
         expected = (
@@ -431,14 +447,45 @@ class Journal:
 
 @dataclass
 class Run:
+    """Verified log snapshot. Treat rows and their nested data as read-only."""
+
     rows: list
     status: str
     last_closed_step: int | None
     open_activations: list
 
+    def validate_pilot(self, *, last_step):
+        """Check completeness, the CLI boundary and QZ-17 publication eligibility."""
+        _check(self.status == "complete", "incomplete pilot")
+        _check(_nat(last_step) and self.last_closed_step == last_step, "pilot horizon")
+        published = set()
+        for row in self.rows:
+            data = row["data"]
+            if row["kind"] == "published":
+                key = data["sender"], data["news_id"]
+                _check(key not in published, "repeated pilot publication")
+                published.add(key)
+            elif row["kind"] == "decision":
+                key = data["agent_id"], data["news_id"]
+                _check(
+                    key not in published,
+                    f"decision after publication at seq {row['seq']}",
+                )
+
+    @cached_property
+    def _activations(self):
+        index = defaultdict(list)
+        for row in self.rows:
+            key = row["data"].get("activation_id")
+            if key is not None:
+                index[key].append(row)
+        return dict(index)
+
     def select(self, *, news_id=None, activation_id=None):
         """Keep causal links even if publication and scheduling are separate rows."""
         _check((news_id is None) != (activation_id is None), "choose one query")
+        if activation_id is not None:
+            return list(self._activations.get(activation_id, ()))
         messages = {}
         slots = {}
         result = []
@@ -451,9 +498,7 @@ class Run:
             if row["kind"] == "slot":
                 slots[a] = d["news_id"]
             n = d.get("news_id", messages.get(m, slots.get(a)))
-            if (news_id is not None and n == news_id) or (
-                activation_id is not None and a == activation_id
-            ):
+            if n == news_id:
                 result.append(row)
         return result
 
