@@ -1,5 +1,8 @@
 # QZ-40. Приёмка ядра
 
+Перед проверкой см. [архитектуру ядра](../architecture.md). В руководстве разобраны
+трасса демонстрации, граница шага и различия между исходами активации.
+
 **Приёмка неполная.** Воспроизведена локальная демонстрация на заданных ответах.
 Техлид подтверждает готовность после проверки всех обязательных строк.
 Научные допущения согласуются с руководителем отдельно. Разрешение на
@@ -16,7 +19,7 @@ PowerShell 7, чистый клон с доступной историей PR. �
 git fetch origin '+refs/pull/*/head:refs/remotes/origin/pr/*'
 git worktree add --detach ../accept40 8bb1839
 Set-Location ../accept40
-$versions = 'c636d18','c4fee27','c983c74','01172d6','59756f0','fb09102','0b484b1','36beeeb','376f99b','df08f9b','18eb758','cc9b8ee'
+$versions = 'c636d18','c4fee27','c983c74','01172d6','59756f0','fb09102','0b484b1','36beeeb','cff02fa','df08f9b','18eb758','cc9b8ee'
 foreach ($v in $versions) {
     $files = git diff --name-only 8bb1839 $v -- src tests docs examples requirements.txt
     if ($LASTEXITCODE) { throw $v }
@@ -35,7 +38,7 @@ if ($LASTEXITCODE) { throw "second failed: $LASTEXITCODE" }
 Python 3.13.7. Для CI базовая версия 3.12. Демонстрация обходится без
 сервера и сторонних библиотек. Для T в активном окружении установите
 `python -m pip install -r requirements-dev.txt` и выполните
-`python -m pytest -q`. Результат S — 180 passed без пропусков.
+`python -m pytest -q`. Результат S — 181 passed без пропусков.
 Команды T ниже задают файлы относительно tests для повторной проверки.
 
 Для совместной проверки S в CI и локально запускайте из корня сборки
@@ -50,7 +53,7 @@ if ($LASTEXITCODE) { throw 'Ruff format failed' }
 python -m pytest -q --junitxml=integration.xml
 if ($LASTEXITCODE) { throw 'Tests failed' }
 $report = [xml](Get-Content -Raw integration.xml)
-if ($report.SelectNodes('//testcase').Count -ne 180 -or $report.SelectNodes('//skipped').Count) {
+if ($report.SelectNodes('//testcase').Count -ne 181 -or $report.SelectNodes('//skipped').Count) {
     throw 'Incomplete integration suite'
 }
 ```
